@@ -24,6 +24,9 @@ On Windows, open PowerShell and run:
 irm https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/download/install.ps1 | iex
 ```
 
+That's the easiest way there. If you download `whatgotin.exe` with a browser and double-click it, Windows
+[warns you about it](#by-hand), because it isn't signed.
+
 On macOS and Linux:
 
 ```sh
@@ -73,7 +76,9 @@ On Windows, double-click it, and it offers to set itself up. On macOS and Linux,
 
 The programs aren't signed, so your system warns you the first time if you downloaded one with a browser:
 
-- **Windows** says "Windows protected your PC". Click "More info", then "Run anyway".
+- **Windows** says "Windows protected your PC" when you double-click `whatgotin.exe`. Use the terminal
+  instead, and it doesn't come up: either with the PowerShell command [at the top](#get-it), or by running
+  `.\whatgotin.exe setup` in the folder with your download. Or click "More info", then "Run anyway".
 - **macOS** says that it can't check the program. Take the mark off that it puts on downloads:
   `xattr -d com.apple.quarantine whatgotin`
 
