@@ -36,6 +36,7 @@ jobs:
               "" | README.md | CHANGELOG.md | CONTRIBUTING.md | SECURITY.md) ;;
               LICENSE-MIT | LICENSE-APACHE | .gitignore) ;;
               .github/library.sh | .github/workflows/library.yml | .github/workflows/release.yml) ;;
+              site/* | .github/workflows/page.yml) ;;
               *) code=true && echo "Needs tests: $file" ;;
             esac
           done <<< "$files"

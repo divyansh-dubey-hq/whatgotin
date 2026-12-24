@@ -1,0 +1,169 @@
+/* Both are under the Open Font License, which is next to them. */
+@font-face {
+  font-family: "Instrument Sans";
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("fonts/instrument-sans.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Martian Mono";
+  font-weight: 300 800;
+  font-stretch: 75%;
+  font-display: swap;
+  src: url("fonts/martian-mono.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: dark;
+  --night: #0c1330;
+  --text: #eef2ff;
+  --link: #a9c6ff;
+  --ink: #1b1a17;
+  --paper: #ffffff;
+  --pale: #bdd3ff;
+  --sky: #7ea6ff;
+  --royal: #1c2f7a;
+  --dusk: #141d45;
+  --deep: #070b1f;
+  --line: #6577b5;
+  --red: #c8201a;
+  --sans: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "Martian Mono", Consolas, Menlo, monospace;
+}
+
+*, ::before, ::after { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--night); color: var(--text); font: 18px/1.5 var(--sans); overflow-x: clip; }
+h1, h2, h3, p, ul, dl, dd { margin: 0; }
+ul { padding: 0; list-style: none; }
+p { max-width: 46ch; text-wrap: pretty; }
+strong, h3 { font-weight: 600; }
+a { color: var(--link); }
+a:hover { color: #ffffff; }
+a:focus-visible { outline: 3px solid var(--link); outline-offset: 3px; }
+button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+button { font: inherit; cursor: pointer; border: 0; border-radius: 0; }
+
+h1, h2, .name, .print, .list, .command { font-family: var(--mono); font-stretch: 75%; }
+h1 { margin-top: 72px; font-weight: 800; font-size: clamp(64px, 10.4vw, 132px); line-height: 0.98; letter-spacing: -0.03em; }
+h2 { font-weight: 800; font-size: clamp(34px, 4.6vw, 56px); line-height: 1.08; letter-spacing: -0.04em; }
+.name { font-weight: 700; }
+.command { font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
+.command span, .ran span, .list span { white-space: nowrap; }
+.target { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; }
+
+.band { padding: 104px max(5vw, 20px); }
+.inner { max-width: 1160px; margin: 0 auto; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr)); gap: 56px 72px; }
+.middle { align-items: center; }
+
+/* The first screen, with the receipt that comes out of the printer. */
+.top { padding-block: 0; }
+.top .two { row-gap: 0; }
+.intro { padding: 28px 0 72px; }
+.intro nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
+.hook { max-width: 30ch; margin: 36px 0 20px; font-size: clamp(21px, 2.1vw, 26px); line-height: 1.38; font-weight: 500; }
+.start { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; margin-top: 36px; }
+.button { display: inline-flex; align-items: center; min-height: 56px; padding: 0 28px; background: var(--link); color: var(--ink); font-weight: 600; text-decoration: none; }
+.button:hover { background: #ffffff; color: var(--ink); }
+
+.printer { display: flex; flex-direction: column; align-items: center; margin-bottom: -72px; }
+.slot { position: relative; z-index: 1; width: 100%; max-width: 520px; height: 76px; padding-bottom: 14px; background: #2a3668; display: flex; align-items: flex-end; justify-content: center; }
+.slot::after { content: ""; width: 88%; height: 8px; background: #050814; border-bottom: 2px solid var(--line); }
+.opening { position: relative; z-index: 2; width: 88%; max-width: 480px; margin-top: -16px; clip-path: inset(0 -40px -60px -40px); }
+.paper { filter: drop-shadow(0 14px 14px rgba(0, 0, 0, 0.6)); animation: feed 1.6s steps(22, end) 1; }
+@keyframes feed { from { transform: translateY(-72%); } to { transform: none; } }
+.print { padding: 44px 28px 22px; background: var(--paper); color: var(--ink); font-size: clamp(14px, 1.25vw, 16px); line-height: 1.8; }
+.print p { max-width: none; overflow-wrap: anywhere; }
+.print h2 { margin: 18px 0 4px; font-size: inherit; line-height: inherit; letter-spacing: 0; }
+.print .shop { font-weight: 800; font-size: 32px; line-height: 1.2; text-align: center; }
+.print .for { margin-top: 6px; text-align: center; }
+.print strong { font-weight: 800; }
+.print .ran { margin-top: 22px; padding: 14px 0; border-block: 2px dashed var(--ink); }
+.added { position: relative; }
+.added h2 { margin-top: 22px; }
+.stamp { position: absolute; right: 0; top: 6px; padding: 6px 14px; border: 4px solid var(--red); color: var(--red); font-weight: 800; font-size: 26px; line-height: 1.2; transform: rotate(-9deg); visibility: hidden; }
+.print s { text-decoration: none; background: linear-gradient(var(--red), var(--red)) no-repeat 0 55%; background-size: 0% 3px; transition: background-size 0.3s linear; }
+.print h2 ~ p:nth-of-type(4) s { transition-delay: 0.2s; }
+.print h2 ~ p:nth-of-type(5) s { transition-delay: 0.4s; }
+.print h2 ~ p:nth-of-type(6) s { transition-delay: 0.6s; }
+.print h2 ~ p:nth-of-type(7) s { transition-delay: 0.8s; }
+.removed .stamp { visibility: visible; }
+.removed s { background-size: 100% 3px; }
+.end { display: grid; margin-top: 22px; padding-top: 18px; border-top: 2px dashed var(--ink); }
+/* Both texts take their space, so that nothing moves when they change places. */
+.end p { grid-area: 1 / 1; }
+#after, .removed #before { visibility: hidden; }
+.removed #after { visibility: visible; }
+.print button { display: block; width: 100%; min-height: 52px; margin-top: 12px; background: var(--red); color: #ffffff; font-weight: 700; font-size: 16px; }
+.print button:hover { background: #a81812; }
+.tear { height: 10px; margin-top: -1px; background: conic-gradient(from -45deg at bottom, var(--paper) 90deg, transparent 0) 0 0 / 20px 10px repeat-x; }
+
+/* The three steps. */
+.how { padding-top: 128px; }
+.how h2 { max-width: 16ch; }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 56px; }
+.steps > div { display: flex; flex-direction: column; padding: 34px 30px; background: var(--paper); color: var(--ink); }
+.steps > :nth-child(2) { background: var(--pale); }
+.steps > :nth-child(3) { background: var(--sky); }
+.steps h3 { margin-bottom: 14px; font-size: 26px; line-height: 1.2; }
+.steps .command { margin-top: auto; padding-top: 28px; }
+.steps .command strong { font-weight: 700; }
+
+.yours { background: var(--royal); }
+.yours h2 + p { margin: 28px 0 18px; }
+.list { padding: 32px 28px 36px; background: var(--paper); color: var(--ink); font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
+.list p { max-width: none; margin-top: 4px; }
+.list .ran { margin: 0; padding-bottom: 16px; border-bottom: 2px dashed var(--ink); }
+.list h3 { margin-top: 20px; font-size: inherit; font-weight: 800; }
+.list mark { padding: 3px 6px; background: var(--pale); color: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+.more .two { row-gap: 80px; }
+.more h2 { margin-bottom: 22px; font-size: clamp(28px, 3.2vw, 40px); line-height: 1.12; }
+.more dl { margin-top: 32px; border-top: 2px dashed var(--line); }
+.more dl div { padding: 16px 0; border-bottom: 2px dashed var(--line); }
+.more dt { font-size: 16px; }
+.more dd { margin-top: 4px; font-size: 22px; line-height: 1.35; font-weight: 600; }
+.more li { max-width: 50ch; }
+.more li + li { margin-top: 22px; }
+
+/* Getting it. */
+.get { background: var(--dusk); }
+.get h2 { margin-bottom: 28px; }
+.get p + p { margin-top: 18px; }
+.lines > div { display: grid; grid-template-columns: 1fr auto; background: var(--paper); color: var(--ink); }
+.lines > div + div { margin-top: 24px; }
+.lines h3 { align-self: center; padding-left: 24px; font-size: 18px; }
+.lines button { grid-area: 1 / 2; min-width: 96px; min-height: 52px; padding: 0 20px; background: var(--pale); color: var(--ink); font-weight: 600; font-size: 16px; }
+.lines button:hover { background: var(--sky); }
+.lines .command { grid-column: 1 / -1; max-width: none; margin: 0; padding: 16px 24px 22px; border-top: 2px dashed var(--ink); }
+.lines .said { min-height: 27px; margin-top: 12px; }
+.files { margin-top: 72px; }
+.files h3 { margin-bottom: 18px; font-size: 26px; line-height: 1.2; }
+.files ul { border-top: 2px solid var(--line); }
+.files li { border-bottom: 2px solid var(--line); }
+.files a:not(p a) { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; color: var(--text); font-size: 22px; font-weight: 600; text-decoration: none; }
+.files li span { color: var(--link); font-size: 16px; font-weight: 500; text-decoration: underline; }
+.files li a:hover span { color: #ffffff; }
+
+footer.band { padding-block: 36px; background: var(--deep); }
+footer .inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 32px; }
+
+/* From here on, the receipt is below the text and not next to it. */
+@media (max-width: 1058px) {
+  .printer { margin-bottom: 0; }
+  .how { padding-top: 104px; }
+  .steps { grid-template-columns: 1fr; }
+}
+@media (max-width: 600px) {
+  .band { padding-block: 80px; }
+  .top { padding-block: 0; }
+  .intro { padding-bottom: 64px; }
+  h1 { margin-top: 48px; }
+  footer.band { padding-block: 28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, ::before, ::after { animation: none !important; transition: none !important; }
+}
