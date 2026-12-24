@@ -1,0 +1,28 @@
+also_called = ["golang"]
+
+[linux]
+admin = true
+install = '''
+version=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n 1)
+curl -fsSL "https://go.dev/dl/$version.linux-amd64.tar.gz" | tar -C /usr/local -xz'''
+use = ['/usr/local/go/bin/go install golang.org/x/example/hello@latest']
+program = ["/usr/local/go"]
+
+[macos]
+admin = true
+install = '''
+version=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n 1)
+curl -fsSL "https://go.dev/dl/$version.darwin-arm64.pkg" -o /tmp/go.pkg && installer -pkg /tmp/go.pkg -target /'''
+use = ['/usr/local/go/bin/go install golang.org/x/example/hello@latest']
+program = ["/usr/local/go", "/private/etc/paths.d/go"]
+
+[windows]
+admin = true
+install = '''
+$ProgressPreference = 'SilentlyContinue'
+$version = ((Invoke-RestMethod 'https://go.dev/VERSION?m=text') -split "`n")[0].Trim()
+Invoke-WebRequest "https://go.dev/dl/$version.windows-amd64.msi" -OutFile $env:TEMP\go.msi
+Start-Process msiexec -Wait -ArgumentList '/i', "$env:TEMP\go.msi", '/qn', '/norestart' '''
+use = ['& $env:ProgramFiles\Go\bin\go.exe install golang.org/x/example/hello@latest']
+installed_programs = ["Go Programming Language amd64 go*"]
+program = ["{program_files}/Go"]

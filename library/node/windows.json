@@ -1,0 +1,13 @@
+{
+  "also_called": [
+    "nodejs",
+    "node.js"
+  ],
+  "program": [
+    "{program_data}/Microsoft/Windows/Start Menu/Programs/Node.js",
+    "{program_files}/nodejs"
+  ],
+  "installed_programs": [
+    "Node.js"
+  ]
+}

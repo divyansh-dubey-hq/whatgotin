@@ -1,0 +1,71 @@
+also_called = ["rust"]
+
+# `.cargo` also holds programs that you installed with Cargo, and your settings. So only the parts of
+# rustup itself are named here. It asks about rustfmt, cargo-fmt and rust-analyzer, because rustup
+# leaves your own copy of those alone too.
+[linux]
+install = '''curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y'''
+use = ['~/.cargo/bin/cargo --version']
+program = [
+    "{home}/.rustup",
+    "{home}/.cargo/bin/rustup",
+    "{home}/.cargo/bin/cargo",
+    "{home}/.cargo/bin/rustc",
+    "{home}/.cargo/bin/rustdoc",
+    "{home}/.cargo/bin/cargo-clippy",
+    "{home}/.cargo/bin/clippy-driver",
+    "{home}/.cargo/bin/cargo-miri",
+    "{home}/.cargo/bin/rls",
+    "{home}/.cargo/bin/rust-gdb",
+    "{home}/.cargo/bin/rust-gdbgui",
+    "{home}/.cargo/bin/rust-lldb",
+    "{home}/.cargo/env",
+    "{home}/.cargo/env.fish",
+    "{home}/.cargo/env.nu",
+]
+
+[macos]
+# GitHub's machines have the one from Homebrew.
+before = 'brew uninstall rustup || brew uninstall rustup-init || true; rm -rf ~/.rustup ~/.cargo'
+install = '''curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y'''
+use = ['~/.cargo/bin/cargo --version']
+program = [
+    "{home}/.rustup",
+    "{home}/.cargo/bin/rustup",
+    "{home}/.cargo/bin/cargo",
+    "{home}/.cargo/bin/rustc",
+    "{home}/.cargo/bin/rustdoc",
+    "{home}/.cargo/bin/cargo-clippy",
+    "{home}/.cargo/bin/clippy-driver",
+    "{home}/.cargo/bin/cargo-miri",
+    "{home}/.cargo/bin/rls",
+    "{home}/.cargo/bin/rust-gdb",
+    "{home}/.cargo/bin/rust-gdbgui",
+    "{home}/.cargo/bin/rust-lldb",
+    "{home}/.cargo/env",
+    "{home}/.cargo/env.fish",
+    "{home}/.cargo/env.nu",
+]
+
+[windows]
+# GitHub's machines have it already.
+before = 'rustup self uninstall -y'
+install = '''
+$ProgressPreference = 'SilentlyContinue'
+Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile $env:TEMP\rustup-init.exe
+& $env:TEMP\rustup-init.exe -y'''
+use = ['& $HOME\.cargo\bin\cargo.exe --version']
+installed_programs = ["Rustup: the Rust toolchain installer"]
+program = [
+    "{home}/.rustup",
+    "{home}/.cargo/bin/rustup.exe",
+    "{home}/.cargo/bin/cargo.exe",
+    "{home}/.cargo/bin/rustc.exe",
+    "{home}/.cargo/bin/rustdoc.exe",
+    "{home}/.cargo/bin/cargo-clippy.exe",
+    "{home}/.cargo/bin/clippy-driver.exe",
+    "{home}/.cargo/bin/cargo-miri.exe",
+    "{home}/.cargo/bin/rls.exe",
+    "{home}/.cargo/bin/rust-gdb.exe",
+    "{home}/.cargo/bin/rust-lldb.exe",
+]

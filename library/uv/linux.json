@@ -1,0 +1,17 @@
+{
+  "program": [
+    "{home}/.local/bin/uv",
+    "{home}/.local/bin/uvx"
+  ],
+  "maybe_yours": [
+    "{home}/.cache/uv",
+    "{home}/.config/fish/conf.d/uv.env.fish",
+    "{home}/.config/uv",
+    "{home}/.local/bin/env",
+    "{home}/.local/bin/env.fish",
+    "{home}/.local/share/uv"
+  ],
+  "lines": [
+    ". \"$HOME/.local/bin/env\""
+  ]
+}

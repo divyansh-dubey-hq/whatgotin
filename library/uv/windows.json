@@ -1,0 +1,11 @@
+{
+  "program": [
+    "{home}/.local/bin/uv.exe",
+    "{home}/.local/bin/uvw.exe",
+    "{home}/.local/bin/uvx.exe"
+  ],
+  "maybe_yours": [
+    "{home}/AppData/Local/uv",
+    "{home}/AppData/Roaming/uv"
+  ]
+}

@@ -1,0 +1,15 @@
+[linux]
+install = 'curl -fsSL https://bun.com/install | bash'
+use = ['~/.bun/bin/bun --version']
+program = ["{home}/.bun"]
+
+[macos]
+install = 'curl -fsSL https://bun.com/install | bash'
+use = ['~/.bun/bin/bun --version']
+program = ["{home}/.bun"]
+
+[windows]
+install = 'irm https://bun.sh/install.ps1 | iex'
+use = ['& $HOME\.bun\bin\bun.exe --version']
+installed_programs = ["Bun"]
+program = ["{home}/.bun"]

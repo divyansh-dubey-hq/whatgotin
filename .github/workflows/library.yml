@@ -1,0 +1,50 @@
+name: library
+# Installs and removes tools for real, and makes their files for the library. A person checks those
+# and adds them to the pull request. Then it runs again, and fails if a file isn't what it recorded.
+on:
+  pull_request:
+    paths: ["library/**", ".github/library.sh", ".github/workflows/library.yml"]
+  workflow_dispatch:
+    inputs:
+      tools:
+        description: Record these again, with spaces between them
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A recording takes long, and what it found counts even if there is a newer version. So that waits.
+  cancel-in-progress: false
+jobs:
+  record:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps: &steps
+      # The full ids, because a tag can be moved to other code later.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # To see what the pull request changes.
+          fetch-depth: 2
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash .github/library.sh
+        env:
+          TOOLS: ${{ inputs.tools }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: library-${{ runner.os }}
+          path: |
+            ${{ runner.temp }}/results
+            !${{ runner.temp }}/results/**/*.not-checked
+          if-no-files-found: ignore
+  # Last, and only if the others worked, because it costs the most in a private repository.
+  record-macos:
+    needs: record
+    runs-on: macos-latest
+    # One tool takes about 10 minutes there.
+    timeout-minutes: 120
+    steps: *steps

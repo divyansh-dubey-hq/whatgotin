@@ -1,0 +1,24 @@
+# `.local/bin/env` is also there for other tools of the same makers, so it isn't named here.
+[linux]
+install = 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+use = ['~/.local/bin/uv tool run pycowsay hello']
+program = ["{home}/.local/bin/uv", "{home}/.local/bin/uvx"]
+# Its own Pythons, and tools that you installed with it. Not there if the computer has a Python.
+maybe_yours = ["{home}/.local/share/uv"]
+
+[macos]
+install = 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+use = ['~/.local/bin/uv tool run pycowsay hello']
+program = ["{home}/.local/bin/uv", "{home}/.local/bin/uvx"]
+# Its own Pythons, and tools that you installed with it. Not there if the computer has a Python.
+maybe_yours = ["{home}/.local/share/uv"]
+
+[windows]
+install = 'irm https://astral.sh/uv/install.ps1 | iex'
+use = ['& $HOME\.local\bin\uv.exe tool run pycowsay hello']
+program = [
+    "{home}/.local/bin/uv.exe",
+    "{home}/.local/bin/uvw.exe",
+    "{home}/.local/bin/uvx.exe",
+]
+maybe_yours = ["{home}/AppData/Roaming/uv"]

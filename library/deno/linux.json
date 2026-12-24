@@ -1,0 +1,11 @@
+{
+  "program": [
+    "{home}/.deno"
+  ],
+  "maybe_yours": [
+    "{home}/.cache/deno"
+  ],
+  "lines": [
+    ". \"{home}/.deno/env\""
+  ]
+}

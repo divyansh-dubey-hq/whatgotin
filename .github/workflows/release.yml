@@ -1,0 +1,99 @@
+name: release
+# Builds the downloads for a tag such as v0.1.0, and puts them in a draft that only the owner can
+# see. They check it and publish it by hand. Started by hand, it only builds.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+      # Works on any Linux, and on a Windows without Microsoft's extra libraries.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The full ids, because a tag can be moved to other code later.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
+      - name: Check that the tag is the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" Cargo.toml
+          # With a date behind it, and not with "not released yet".
+          grep -qxE "## ${version//./\\.} \([0-9]{4}-[0-9]{2}-[0-9]{2}\)" CHANGELOG.md
+      - run: cargo build --locked --release --target "$TARGET"
+      - name: Pack
+        run: |
+          name="whatgotin-$TARGET"
+          mkdir -p "out/$name"
+          cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "out/$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/whatgotin.exe" "out/$name/"
+            (cd out && 7z a "$name.zip" "$name")
+          else
+            cp "target/$TARGET/release/whatgotin" "out/$name/"
+            tar -C out -czf "out/$name.tar.gz" "$name"
+          fi
+          rm -r "out/$name"
+      # The other two are for processors that this machine doesn't have.
+      - name: Start it
+        if: matrix.target != 'aarch64-unknown-linux-musl' && matrix.target != 'x86_64-apple-darwin'
+        run: |
+          "target/$TARGET/release/whatgotin" --version
+          "target/$TARGET/release/whatgotin" list --library | tee library.txt
+          # It must never go out without its library.
+          grep -q node library.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd out && sha256sum whatgotin-* > SHA256SUMS && cat SHA256SUMS)
+          # What the changelog says about this version.
+          awk -v version="${GITHUB_REF_NAME#v}" '/^## /{on = index($0, version) > 0; next} on' CHANGELOG.md > notes.md
+          test -s notes.md
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "There is a release or a draft for $GITHUB_REF_NAME already. Delete the draft first."
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md

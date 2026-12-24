@@ -1,0 +1,11 @@
+{
+  "program": [
+    "{home}/.pyenv"
+  ],
+  "maybe_yours": [
+    "{home}/.pyenv/versions"
+  ],
+  "lines": [
+    "export PYENV_ROOT=\"$HOME/.pyenv\"\n[[ -d $PYENV_ROOT/bin ]] && export PATH=\"$PYENV_ROOT/bin:$PATH\"\neval \"$(pyenv init - bash)\""
+  ]
+}

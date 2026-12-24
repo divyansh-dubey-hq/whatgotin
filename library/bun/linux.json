@@ -1,0 +1,8 @@
+{
+  "program": [
+    "{home}/.bun"
+  ],
+  "lines": [
+    "# bun\nexport BUN_INSTALL=\"$HOME/.bun\"\nexport PATH=\"$BUN_INSTALL/bin:$PATH\""
+  ]
+}

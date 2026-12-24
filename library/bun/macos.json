@@ -1,0 +1,8 @@
+{
+  "program": [
+    "{home}/.bun"
+  ],
+  "lines": [
+    "# bun completions\n[ -s \"{home}/.bun/_bun\" ] && source \"{home}/.bun/_bun\"\n\n# bun\nexport BUN_INSTALL=\"$HOME/.bun\"\nexport PATH=\"$BUN_INSTALL/bin:$PATH\""
+  ]
+}

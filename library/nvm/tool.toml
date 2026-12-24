@@ -1,0 +1,12 @@
+[linux]
+install = 'curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash'
+use = ['. ~/.nvm/nvm.sh && nvm install --lts']
+program = ["{home}/.nvm"]
+# Belongs to Node.js.
+not_its_own = ["{home}/.npm"]
+
+[macos]
+install = 'curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash'
+use = ['. ~/.nvm/nvm.sh && nvm install --lts']
+program = ["{home}/.nvm"]
+not_its_own = ["{home}/.npm"]

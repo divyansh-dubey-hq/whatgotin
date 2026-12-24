@@ -1,0 +1,50 @@
+also_called = ["nodejs", "node.js"]
+
+# From NodeSource, which has the newest versions for Debian and Ubuntu.
+[linux]
+admin = true
+install = 'curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - && apt-get install -y nodejs'
+use = ['npm view npm version']
+packages = ["apt:nodejs"]
+program = [
+    "/etc/apt/preferences.d/nodejs",
+    "/etc/apt/preferences.d/nsolid",
+    "/etc/apt/sources.list.d/nodesource.sources",
+]
+
+[macos]
+admin = true
+install = '''
+version=$(curl -fsSL https://nodejs.org/dist/index.json | grep -m1 '"lts":"' | sed 's/.*"version":"\([^"]*\)".*/\1/')
+curl -fsSL "https://nodejs.org/dist/$version/node-$version.pkg" -o /tmp/node.pkg && installer -pkg /tmp/node.pkg -target /'''
+use = ['/usr/local/bin/npm view npm version']
+program = [
+    "/usr/local/bin/node",
+    "/usr/local/bin/npm",
+    "/usr/local/bin/npx",
+    "/usr/local/include/node",
+    "/usr/local/lib/node_modules/npm",
+    "/usr/local/share/doc/node",
+    "/usr/local/share/man/man1/node.1",
+]
+
+[windows]
+admin = true
+# GitHub's machines have it already.
+before = '''
+$all = Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*
+foreach ($node in $all | Where-Object DisplayName -eq 'Node.js') {
+    Start-Process msiexec -Wait -ArgumentList '/x', $node.PSChildName, '/qn', '/norestart'
+}'''
+install = '''
+$ProgressPreference = 'SilentlyContinue'
+$all = Invoke-RestMethod https://nodejs.org/dist/index.json
+$version = @($all | Where-Object { $_.lts })[0].version
+Invoke-WebRequest "https://nodejs.org/dist/$version/node-$version-x64.msi" -OutFile $env:TEMP\node.msi
+Start-Process msiexec -Wait -ArgumentList '/i', "$env:TEMP\node.msi", '/qn', '/norestart' '''
+use = ['& $env:ProgramFiles\nodejs\npm.cmd view npm version']
+installed_programs = ["Node.js"]
+program = [
+    "{program_files}/nodejs",
+    "{program_data}/Microsoft/Windows/Start Menu/Programs/Node.js",
+]

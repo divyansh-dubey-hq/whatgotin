@@ -1,0 +1,17 @@
+{
+  "also_called": [
+    "golang"
+  ],
+  "program": [
+    "{program_files}/Go"
+  ],
+  "maybe_yours": [
+    "{home}/AppData/Local/go-build",
+    "{home}/AppData/Roaming/go",
+    "{home}/go",
+    "{program_data}/Microsoft/Windows/Start Menu/Programs/Go Programming Language"
+  ],
+  "installed_programs": [
+    "Go Programming Language amd64 go*"
+  ]
+}

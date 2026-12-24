@@ -1,0 +1,24 @@
+also_called = ["conda"]
+
+# Its folder also holds the environments that you made, so all of it is maybe yours.
+[linux]
+install = '''
+curl -fsSL https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -o /tmp/miniconda.sh
+bash /tmp/miniconda.sh -b -p "$HOME/miniconda3" && "$HOME/miniconda3/bin/conda" init bash'''
+
+[macos]
+install = '''
+curl -fsSL https://repo.anaconda.com/miniconda/Miniconda3-latest-MacOSX-arm64.sh -o /tmp/miniconda.sh
+bash /tmp/miniconda.sh -b -p "$HOME/miniconda3" && "$HOME/miniconda3/bin/conda" init zsh'''
+
+[windows]
+# GitHub's machines have it already, in another folder.
+before = '''
+Start-Process C:\Miniconda\Uninstall-Miniconda3.exe -Wait -ArgumentList '/S', '_?=C:\Miniconda'
+Remove-Item -Recurse -Force C:\Miniconda -ErrorAction SilentlyContinue'''
+install = '''
+$ProgressPreference = 'SilentlyContinue'
+$file = "$env:TEMP\miniconda.exe"
+Invoke-WebRequest https://repo.anaconda.com/miniconda/Miniconda3-latest-Windows-x86_64.exe -OutFile $file
+Start-Process $file -Wait -ArgumentList '/InstallationType=JustMe', '/RegisterPython=0', '/S', "/D=$HOME\miniconda3" '''
+installed_programs = ["Miniconda3 py*"]

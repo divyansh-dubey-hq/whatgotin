@@ -1,0 +1,13 @@
+{
+  "also_called": [
+    "golang"
+  ],
+  "program": [
+    "/usr/local/go"
+  ],
+  "maybe_yours": [
+    "{home}/.cache/go-build",
+    "{home}/.config/go",
+    "{home}/go"
+  ]
+}

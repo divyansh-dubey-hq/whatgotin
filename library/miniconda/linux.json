@@ -1,0 +1,12 @@
+{
+  "also_called": [
+    "conda"
+  ],
+  "maybe_yours": [
+    "{home}/.conda",
+    "{home}/miniconda3"
+  ],
+  "lines": [
+    "# >>> conda initialize >>>\n# !! Contents within this block are managed by 'conda init' !!\n__conda_setup=\"$('{home}/miniconda3/bin/conda' 'shell.bash' 'hook' 2> /dev/null)\"\nif [ $? -eq 0 ]; then\n    eval \"$__conda_setup\"\nelse\n    if [ -f \"{home}/miniconda3/etc/profile.d/conda.sh\" ]; then\n        . \"{home}/miniconda3/etc/profile.d/conda.sh\"\n    else\n        export PATH=\"{home}/miniconda3/bin:$PATH\"\n    fi\nfi\nunset __conda_setup\n# <<< conda initialize <<<"
+  ]
+}

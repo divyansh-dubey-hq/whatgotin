@@ -1,0 +1,14 @@
+[linux]
+install = 'curl -fsSL https://deno.land/install.sh | sh -s -- -y'
+use = ['''~/.deno/bin/deno eval 'import "jsr:@std/path"' ''']
+program = ["{home}/.deno"]
+
+[macos]
+install = 'curl -fsSL https://deno.land/install.sh | sh -s -- -y'
+use = ['''~/.deno/bin/deno eval 'import "jsr:@std/path"' ''']
+program = ["{home}/.deno"]
+
+[windows]
+install = 'irm https://deno.land/install.ps1 | iex'
+use = ['& $HOME\.deno\bin\deno.exe eval 1']
+program = ["{home}/.deno"]

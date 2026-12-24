@@ -1,0 +1,8 @@
+{
+  "program": [
+    "{home}/.deno"
+  ],
+  "maybe_yours": [
+    "{home}/AppData/Local/deno"
+  ]
+}

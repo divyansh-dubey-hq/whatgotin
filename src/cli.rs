@@ -1,0 +1,301 @@
+//! The command line.
+use crate::changes::now_ms;
+use crate::library::{self, Tool};
+use crate::owns;
+use crate::places::{APP, Places};
+use crate::receipt::{Receipt, Store};
+use crate::removal;
+use crate::report::{self, print};
+use crate::run::{self, Options};
+use crate::secrets::{hide, without_passwords};
+use crate::system::this_computer;
+use anyhow::bail;
+use clap::{Parser, Subcommand};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = APP, version, about = "See what an install did to your computer, and reverse it.")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run an install and save a receipt of what it changed
+    #[command(
+        after_help = "Put quotes around commands that contain | or &&:\n  run \"curl -fsSL https://example.com/install.sh | sh\""
+    )]
+    Run {
+        /// Name for the receipt
+        #[arg(long)]
+        name: Option<String>,
+        /// Add the changes to a receipt you already have
+        #[arg(long, value_name = "NAME", conflicts_with = "name")]
+        add_to: Option<String>,
+        /// Wait for you to press Enter before looking at what changed
+        #[arg(long)]
+        wait: bool,
+        /// Shell for quoted commands [default: PowerShell on Windows, $SHELL elsewhere]
+        #[arg(long)]
+        shell: Option<String>,
+        /// Print the receipt as JSON, for scripts
+        #[arg(long)]
+        json: bool,
+        /// The install command
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Save the receipt of an install that was cut off, for example by a restart
+    Finish {
+        /// Throw the unfinished record away instead. Nothing that was installed is removed
+        #[arg(long)]
+        discard: bool,
+    },
+    /// Reverse an install. Shows what will happen and asks first. Many tools that were installed
+    /// without a receipt work too: see `list --library`
+    Remove {
+        name: String,
+        /// Don't ask. Anything that may be yours is still kept. With admin rights, this only works
+        /// for things that are only yours
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Delete the records and backups of installs you have removed. They can hold old passwords
+    Forget {
+        /// Only the records of this install. Without a name, all of them
+        name: Option<String>,
+        /// Don't ask
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Say which install a file or folder came from
+    Owns {
+        path: PathBuf,
+        /// Print as JSON, for scripts
+        #[arg(long)]
+        json: bool,
+    },
+    /// List your receipts
+    List {
+        /// List the tools that can be removed without a receipt instead
+        #[arg(long)]
+        library: bool,
+        /// Print as JSON, for scripts
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what an install added and changed
+    Show {
+        name: String,
+        /// List every file
+        #[arg(long)]
+        full: bool,
+        /// Print as JSON, for scripts
+        #[arg(long, conflicts_with = "full")]
+        json: bool,
+    },
+    /// Time one listing of this computer. Prints counts only
+    #[command(hide = true)]
+    DebugList,
+}
+
+pub fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("{APP}: {}", report::error(&error));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    let places = Places::for_this_computer()?;
+    let store = Store {
+        dir: places.data_dir.clone(),
+    };
+    let home = &places.roots[0];
+    let ours = matches!(cli.command, Command::Run { .. } | Command::Finish { .. });
+    if !ours && run::is_unfinished(&store) {
+        eprintln!("{APP}: an install wasn't finished being recorded. Finish it with: {APP} finish");
+    }
+    match cli.command {
+        Command::Run {
+            name,
+            add_to,
+            wait,
+            shell,
+            json,
+            command,
+        } => {
+            let options = Options {
+                name,
+                add_to,
+                wait,
+                shell,
+                json,
+            };
+            let system = this_computer();
+            let receipt = run::record(run::parse(&command), options, &places, &*system, &store)?;
+            if json {
+                print(&report::json(&without_passwords(&receipt))?)?;
+                eprint!("{}", report::warning(&receipt, home));
+            } else {
+                // Not stdout, which may be piped into another program along with the installer's.
+                eprint!("\n{}", report::summary(&receipt, home));
+            }
+            // The full number, as Windows installers use codes above 255.
+            std::process::exit(receipt.exit_code.unwrap_or(1));
+        }
+        Command::Finish { discard: true } => {
+            run::discard(&store)?;
+            print("Thrown away. Nothing that was installed has been removed.\n")?;
+        }
+        Command::Finish { discard: false } => {
+            let receipt = run::finish(&places, &*this_computer(), &store)?;
+            print(&report::summary(&receipt, home))?;
+        }
+        Command::Remove { name, yes } => {
+            let (mut system, trash) = (this_computer(), removal::this_trash());
+            if !removal::remove(&name, yes, &places, &mut *system, &*trash, &store)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Command::Forget { name, yes } => return forget(name.as_deref(), yes, &store),
+        Command::Owns { path, json } => return owns(&path, json, &store, &places),
+        Command::List {
+            library: true,
+            json,
+        } => list_library(json)?,
+        Command::List {
+            library: false,
+            json,
+        } => list(&store, json)?,
+        Command::Show { name, full, json } => {
+            let receipt = without_passwords(&store.load(&name)?);
+            print(&if json {
+                report::json(&receipt)?
+            } else if full {
+                report::full(&receipt, home)
+            } else {
+                report::summary(&receipt, home)
+            })?;
+        }
+        Command::DebugList => {
+            let start = std::time::Instant::now();
+            let files = crate::snapshot::list_files(&places);
+            let (found, skipped) = (files.entries.len(), files.unreadable.len());
+            let seconds = start.elapsed().as_secs_f32();
+            print(&format!(
+                "{found} items, {skipped} unreadable, {seconds:.2}s\n"
+            ))?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Every receipt, oldest first. Says so if one can't be read.
+fn receipts(store: &Store) -> anyhow::Result<Vec<Receipt>> {
+    let mut receipts: Vec<Receipt> = Vec::new();
+    for name in store.names()? {
+        match store.load(&name) {
+            Ok(receipt) => receipts.push(receipt),
+            Err(error) => eprintln!("{APP}: {}", report::error(&error)),
+        }
+    }
+    receipts.sort_by_key(|r| r.started_ms);
+    Ok(receipts)
+}
+
+fn forget(name: Option<&str>, yes: bool, store: &Store) -> anyhow::Result<ExitCode> {
+    store.check_may_delete()?;
+    let found = store.removed(name)?;
+    if let Some(name) = name
+        && found.is_empty()
+    {
+        store.load(name)?;
+        bail!(
+            "\"{name}\" hasn't been removed yet, so its record is still needed. Remove it with: {APP} remove {name}"
+        );
+    }
+    if found.is_empty() {
+        print("There are no records of removed installs, so there is nothing to delete.\n")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    print(&report::records(&found))?;
+    if !yes && !removal::ask("Delete them? This can't be undone.")? {
+        eprintln!("Nothing was deleted.");
+        return Ok(ExitCode::FAILURE);
+    }
+    for record in found.values().flatten() {
+        store.delete(record)?;
+    }
+    print("Deleted.\n")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn owns(path: &Path, json: bool, store: &Store, places: &Places) -> anyhow::Result<ExitCode> {
+    let path = owns::whole_path(path, &places.roots[0]);
+    let tools = library::owners(&path, places)?;
+    let receipts = receipts(store)?;
+    let owners = owns::owners(&path, &receipts);
+    let how = |r: &Receipt| owns::how(&path, r).map_or("", |how| how.text());
+    if json {
+        let row = |r: &&Receipt| serde_json::json!({ "name": r.name, "how": how(r) });
+        let rows: Vec<_> = owners.iter().map(row).collect();
+        let all = serde_json::json!({ "path": path, "receipts": rows, "library": tools });
+        print(&report::json(&all)?)?;
+    } else if owners.is_empty() {
+        let usual = match tools.is_empty() {
+            true => String::new(),
+            false => format!(
+                "The library says it usually belongs to {}.\n",
+                tools.join(" or ")
+            ),
+        };
+        print(&format!("No receipt mentions this.\n{usual}"))?;
+    } else {
+        for r in &owners {
+            let when = report::ago(r.started_ms, now_ms());
+            let name = report::clean(&r.name);
+            print(&format!("  {name}  {}, {when}\n", how(r)))?;
+        }
+    }
+    Ok(if owners.is_empty() && tools.is_empty() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn list_library(json: bool) -> anyhow::Result<()> {
+    let tools = library::all()?;
+    if !json {
+        return print(&report::tools(&tools));
+    }
+    let row =
+        |tool: &Tool| serde_json::json!({ "name": tool.name, "also_called": tool.also_called });
+    print(&report::json(&tools.iter().map(row).collect::<Vec<_>>())?)
+}
+
+fn list(store: &Store, json: bool) -> anyhow::Result<()> {
+    let receipts = receipts(store)?;
+    if !json {
+        return print(&report::list(&receipts, now_ms()));
+    }
+    let row = |r: &Receipt| {
+        serde_json::json!({
+            "name": r.name,
+            "commands": r.commands.iter().map(|c| hide(c)).collect::<Vec<_>>(),
+            "started_ms": r.started_ms,
+            "finished_ms": r.finished_ms,
+            "exit_code": r.exit_code,
+            "complete": r.complete,
+            "bytes": report::total_bytes(r),
+        })
+    };
+    let rows: Vec<_> = receipts.iter().map(row).collect();
+    print(&report::json(&rows)?)
+}

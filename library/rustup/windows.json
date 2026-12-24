@@ -1,0 +1,24 @@
+{
+  "also_called": [
+    "rust"
+  ],
+  "program": [
+    "{home}/.cargo/bin/cargo-clippy.exe",
+    "{home}/.cargo/bin/cargo-miri.exe",
+    "{home}/.cargo/bin/cargo.exe",
+    "{home}/.cargo/bin/clippy-driver.exe",
+    "{home}/.cargo/bin/rls.exe",
+    "{home}/.cargo/bin/rust-gdb.exe",
+    "{home}/.cargo/bin/rust-lldb.exe",
+    "{home}/.cargo/bin/rustc.exe",
+    "{home}/.cargo/bin/rustdoc.exe",
+    "{home}/.cargo/bin/rustup.exe",
+    "{home}/.rustup"
+  ],
+  "maybe_yours": [
+    "{home}/.cargo"
+  ],
+  "installed_programs": [
+    "Rustup: the Rust toolchain installer"
+  ]
+}

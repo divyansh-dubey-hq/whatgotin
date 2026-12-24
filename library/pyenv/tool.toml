@@ -1,0 +1,14 @@
+# The lines are those that its own page tells you to add.
+[linux]
+install = 'curl -fsSL https://pyenv.run | bash'
+use = ['''printf '%s\n' 'export PYENV_ROOT="$HOME/.pyenv"' '[[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"' 'eval "$(pyenv init - bash)"' >> ~/.bashrc''']
+program = ["{home}/.pyenv"]
+# Environments that you made are in there too.
+maybe_yours = ["{home}/.pyenv/versions"]
+
+[macos]
+install = 'curl -fsSL https://pyenv.run | bash'
+use = ['''printf '%s\n' 'export PYENV_ROOT="$HOME/.pyenv"' '[[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"' 'eval "$(pyenv init - zsh)"' >> ~/.zshrc''']
+program = ["{home}/.pyenv"]
+# Environments that you made are in there too.
+maybe_yours = ["{home}/.pyenv/versions"]

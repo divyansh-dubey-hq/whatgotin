@@ -1,0 +1,38 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # For release.yml.
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      # The full id, because a tag can be moved to other code later.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --release -- -D warnings
+      - run: cargo test --locked --no-fail-fast -- --include-ignored --skip real_tool_round_trip
+      # Installs and removes a real tool. Slow on macOS, where a minute also costs ten times as
+      # much in a private repository. To run it there too, start this workflow by hand.
+      - if: runner.os != 'macOS' || github.event_name == 'workflow_dispatch'
+        run: cargo test --locked --release --test round_trip -- --ignored --nocapture
+        env:
+          # GitHub's disks are very slow the first time a file is looked at. Ask for many at once.
+          RAYON_NUM_THREADS: 32

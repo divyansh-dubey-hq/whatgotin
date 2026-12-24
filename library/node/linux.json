@@ -1,0 +1,17 @@
+{
+  "also_called": [
+    "nodejs",
+    "node.js"
+  ],
+  "program": [
+    "/etc/apt/preferences.d/nodejs",
+    "/etc/apt/preferences.d/nsolid",
+    "/etc/apt/sources.list.d/nodesource.sources"
+  ],
+  "maybe_yours": [
+    "{home}/.npm"
+  ],
+  "packages": [
+    "apt:nodejs"
+  ]
+}

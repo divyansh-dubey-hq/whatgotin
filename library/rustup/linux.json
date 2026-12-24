@@ -1,0 +1,26 @@
+{
+  "also_called": [
+    "rust"
+  ],
+  "program": [
+    "{home}/.cargo/bin/cargo",
+    "{home}/.cargo/bin/cargo-clippy",
+    "{home}/.cargo/bin/cargo-miri",
+    "{home}/.cargo/bin/clippy-driver",
+    "{home}/.cargo/bin/rls",
+    "{home}/.cargo/bin/rust-gdb",
+    "{home}/.cargo/bin/rust-gdbgui",
+    "{home}/.cargo/bin/rust-lldb",
+    "{home}/.cargo/bin/rustc",
+    "{home}/.cargo/bin/rustdoc",
+    "{home}/.cargo/bin/rustup",
+    "{home}/.cargo/env",
+    "{home}/.rustup"
+  ],
+  "maybe_yours": [
+    "{home}/.cargo"
+  ],
+  "lines": [
+    ". \"$HOME/.cargo/env\""
+  ]
+}
