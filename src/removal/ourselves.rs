@@ -113,7 +113,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(30));
         for is_admin in [false, true] {
             let aside = step_aside(&program, &pc.places, &store(&pc), is_admin).unwrap();
-            assert!(is_inside(&aside, &pc.places.data_dir), "{aside:?}");
+            // The temporary folder is behind a link on macOS.
+            let data = fs::canonicalize(&pc.places.data_dir).unwrap();
+            assert!(is_inside(&aside, &plain(&data)), "{aside:?}");
             assert_eq!(fs::read_to_string(&aside).unwrap(), "program");
             assert_eq!(pc.read("home/tools/demo"), "program");
             assert_eq!(date(), before);
