@@ -18,18 +18,60 @@ It doesn't decide for you whether a command is safe. It runs it, and then shows 
 
 ## Get it
 
-Take the file for your system from the [newest release](https://github.com/divyansh-dubey-hq/whatgotin/releases),
-unpack it, and put the program in a folder on your PATH.
+On Windows, open PowerShell and run:
+
+```powershell
+irm https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/download/install.ps1 | iex
+```
+
+On macOS and Linux:
+
+```sh
+curl -fsSL https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/download/install.sh | sh
+```
+
+Yes, that is exactly the kind of command this page is about. So here is what it does: it downloads the
+newest release for your system, compares its checksum, and starts `whatgotin setup`. That shows you what it
+will change, and asks first. The scripts are short, so read them if you like: [`install.ps1`](install.ps1)
+and [`install.sh`](install.sh).
+
+```text
+whatgotin isn't set up on this computer yet.
+
+This will:
+  Create    ~/AppData/Local/Programs/whatgotin/whatgotin.exe  (3.1 MB)
+  Add       ~/AppData/Local/Programs/whatgotin to your PATH
+
+Set it up? [y/N] y
+
+Done. Open a new terminal and type: whatgotin
+To take it away again: whatgotin remove whatgotin
+```
+
+On macOS and Linux it goes to `~/.local/bin`. If that isn't on your PATH yet, your shell profile gets one
+new line. It never needs admin rights.
+
+The setup is the first install that `whatgotin` records. So `whatgotin show whatgotin` shows what it changed,
+and `whatgotin remove whatgotin` takes it all away again. Only the folder with your receipts stays, and it
+tells you where that is.
+
+### By hand
+
+You can also take the file for your system from the
+[newest release](https://github.com/divyansh-dubey-hq/whatgotin/releases):
 
 | System | File |
 | --- | --- |
-| Windows | `whatgotin-x86_64-pc-windows-msvc.zip` |
+| Windows | `whatgotin.exe` |
 | macOS, Apple chip | `whatgotin-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel chip | `whatgotin-x86_64-apple-darwin.tar.gz` |
 | Linux, Intel or AMD | `whatgotin-x86_64-unknown-linux-musl.tar.gz` |
 | Linux, ARM | `whatgotin-aarch64-unknown-linux-musl.tar.gz` |
 
-The programs aren't signed, so your system warns you the first time:
+On Windows, double-click it, and it offers to set itself up. On macOS and Linux, unpack it and run
+`./whatgotin setup` in its folder. You don't have to set it up: it also works from any folder as it is.
+
+The programs aren't signed, so your system warns you the first time if you downloaded one with a browser:
 
 - **Windows** says "Windows protected your PC". Click "More info", then "Run anyway".
 - **macOS** says that it can't check the program. Take the mark off that it puts on downloads:
@@ -37,7 +79,8 @@ The programs aren't signed, so your system warns you the first time:
 
 To make sure that your download is complete and unchanged, compare its checksum with the one in
 `SHA256SUMS`: with `Get-FileHash <file>` on Windows, `shasum -a 256 <file>` on macOS, or
-`sha256sum <file>` on Linux. You can also [build it yourself](#build-it-from-source).
+`sha256sum <file>` on Linux. The two commands above do that for you. You can also
+[build it yourself](#build-it-from-source).
 
 ## Example
 
@@ -118,6 +161,8 @@ These will stay:
 
 The saved record of an install is called a receipt.
 
+- **`whatgotin setup`** puts the program in a folder of its own and on your PATH. It shows what it will
+  change and asks first. With `--yes` or `-y` it doesn't ask. A newer version replaces the old one.
 - **`whatgotin run <command>`** runs an install and saves a receipt of what it changed.
   Put quotes around a command that contains `|` or `&&`:
   `whatgotin run "curl -fsSL https://example.com/install.sh | sh"`
@@ -185,7 +230,8 @@ small settings files, such as `.gitconfig` and `.npmrc`, are an exception. If an
 of those, `whatgotin` keeps a copy of the old version, so that it can put it back. The other exception
 is a few files for SSH, see below.
 
-Receipts and copies stay on your computer. `whatgotin` itself never goes online.
+Receipts and copies stay on your computer. `whatgotin` itself never goes online. Only the two install
+scripts download something: the program and its checksums.
 
 ### SSH keys
 

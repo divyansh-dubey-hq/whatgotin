@@ -91,6 +91,10 @@ impl System for RealSystem {
         bail!("{entry}: PATH is set by settings files on Linux")
     }
 
+    fn add_path_entry(&mut self, entry: &str) -> anyhow::Result<()> {
+        bail!("{entry}: PATH is set by settings files on Linux")
+    }
+
     fn remove_item(&mut self, item: &SystemItem, _backup_dir: &Path) -> anyhow::Result<()> {
         match item.kind {
             // Stops it and turns it off. Its file is removed along with the other files.

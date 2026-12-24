@@ -59,6 +59,8 @@ pub struct Places {
     /// On Windows, the keys in this file let someone sign in as an administrator.
     pub admin_keys: Option<PathBuf>,
     pub data_dir: PathBuf,
+    /// Where `setup` puts this program.
+    pub program_folder: PathBuf,
 }
 
 /// Why something may not be removed.
@@ -92,9 +94,10 @@ impl Places {
         }
         let home =
             dirs::home_dir().ok_or_else(|| anyhow::anyhow!("can't find your home folder"))?;
-        let data_dir = dirs::data_local_dir()
-            .ok_or_else(|| anyhow::anyhow!("can't find where to keep receipts"))?
-            .join(APP);
+        let data = dirs::data_local_dir()
+            .ok_or_else(|| anyhow::anyhow!("can't find where to keep receipts"))?;
+        let data_dir = data.join(APP);
+        let program_folder = program_folder(&home, &data);
 
         let mut roots = vec![home.clone()];
         roots.extend(system_roots());
@@ -126,6 +129,7 @@ impl Places {
             ssh_folder: home.join(".ssh"),
             admin_keys,
             data_dir,
+            program_folder,
         })
     }
 
@@ -145,7 +149,14 @@ impl Places {
             ssh_folder: home.join(".ssh"),
             admin_keys: Some(admin_keys),
             data_dir,
+            program_folder: program_folder(&home, &home.join("AppData").join("Local")),
         }
+    }
+
+    /// This program, once `setup` has put it in its place.
+    pub fn program(&self) -> PathBuf {
+        let ending = std::env::consts::EXE_SUFFIX;
+        self.program_folder.join(format!("{APP}{ending}"))
     }
 
     /// Settings files may be edited even in places where nothing may be removed. PowerShell, for
@@ -386,6 +397,14 @@ fn synced_folders(home: &Path) -> Vec<PathBuf> {
 #[cfg(debug_assertions)]
 pub fn test_root() -> Option<PathBuf> {
     std::env::var_os("ENGINE_TEST_ROOT").map(PathBuf::from)
+}
+
+/// Where programs for one user go: Windows has a folder for them, and elsewhere all share one.
+fn program_folder(home: &Path, data: &Path) -> PathBuf {
+    match cfg!(windows) {
+        true => data.join("Programs").join(APP),
+        false => home.join(".local").join("bin"),
+    }
 }
 
 #[cfg(windows)]

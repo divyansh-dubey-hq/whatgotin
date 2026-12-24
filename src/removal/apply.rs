@@ -137,7 +137,7 @@ pub fn apply(
 
 /// The folder that this is in, and its name in there. With admin rights the folder is held, and it
 /// has to be where the path says. Someone could have swapped it, or one above it, a moment ago.
-fn folder_of<'a>(
+pub fn folder_of<'a>(
     path: &'a Path,
     places: &Places,
     is_settings: bool,

@@ -45,24 +45,34 @@ jobs:
       - name: Pack
         run: |
           name="whatgotin-$TARGET"
-          mkdir -p "out/$name"
-          cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "out/$name/"
+          mkdir -p out
           if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/$TARGET/release/whatgotin.exe" "out/$name/"
-            (cd out && 7z a "$name.zip" "$name")
+            cp "target/$TARGET/release/whatgotin.exe" out/
           else
+            mkdir -p "out/$name"
+            cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "out/$name/"
             cp "target/$TARGET/release/whatgotin" "out/$name/"
             tar -C out -czf "out/$name.tar.gz" "$name"
+            rm -r "out/$name"
           fi
-          rm -r "out/$name"
       # The other two are for processors that this machine doesn't have.
       - name: Start it
         if: matrix.target != 'aarch64-unknown-linux-musl' && matrix.target != 'x86_64-apple-darwin'
         run: |
-          "target/$TARGET/release/whatgotin" --version
-          "target/$TARGET/release/whatgotin" list --library | tee library.txt
+          program="target/$TARGET/release/whatgotin"
+          "$program" --version
+          "$program" list --library | tee library.txt
           # It must never go out without its library.
           grep -q bun library.txt
+          # It has to put itself in its place, and take itself away again.
+          "$program" setup --yes
+          case "$RUNNER_OS" in
+            Windows) installed="$LOCALAPPDATA/Programs/whatgotin/whatgotin.exe" ;;
+            *) installed="$HOME/.local/bin/whatgotin" ;;
+          esac
+          "$installed" remove whatgotin --yes | tee removed.txt
+          grep -q "Completely removed" removed.txt
+          test ! -e "$installed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
@@ -89,7 +99,9 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd out && sha256sum whatgotin-* > SHA256SUMS && cat SHA256SUMS)
+          # The one-line installs download these two from the release, next to the programs.
+          cp install.sh install.ps1 out/
+          (cd out && sha256sum whatgotin.exe whatgotin-* install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS)
           # What the changelog says about this version.
           awk -v version="${GITHUB_REF_NAME#v}" '/^## /{on = index($0, version) > 0; next} on' CHANGELOG.md > notes.md
           test -s notes.md

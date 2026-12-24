@@ -153,6 +153,7 @@ impl Pc {
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
+        only_on_a_pretend_computer();
         let mut command = Command::new(assert_cmd::cargo::cargo_bin(env!("CARGO_PKG_NAME")));
         command
             .env("ENGINE_TEST_ROOT", self.dir.path())
@@ -185,6 +186,13 @@ pub fn wait_for(file: &Path) {
             "never saw {file:?}"
         );
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A release build doesn't know the throwaway folder, so it would change your real computer.
+pub fn only_on_a_pretend_computer() {
+    if !cfg!(debug_assertions) {
+        panic!("run this without --release");
     }
 }
 

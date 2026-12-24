@@ -24,7 +24,7 @@ const MAY_HAVE_CHANGED: &str =
     "wasn't opened during the install, so something in it may have changed";
 
 /// What is before a line of a summary, and the line.
-type Row = (&'static str, String);
+pub type Row = (&'static str, String);
 
 /// At most 15 lines, however big the install was.
 pub fn summary(r: &Receipt, home: &Path) -> String {
@@ -69,7 +69,7 @@ pub fn warning(r: &Receipt, home: &Path) -> String {
     table(&ssh_rows(&r.changes.ssh, home, MOST_IN_SUMMARY))
 }
 
-fn table(rows: &[Row]) -> String {
+pub fn table(rows: &[Row]) -> String {
     let line = |(label, line): &Row| format!("  {label:<10}{line}\n");
     rows.iter().map(line).collect()
 }
@@ -769,8 +769,35 @@ fn kept_lines(kept: &[Kept], home: &Path) -> Vec<String> {
     lines
 }
 
+/// Comes before the question when this program is about to go itself.
+pub fn receipts_left(others: usize) -> String {
+    let (them, installs) = match others {
+        0 => return String::new(),
+        1 => ("it", "that install"),
+        _ => ("them", "those installs"),
+    };
+    format!(
+        "\nYou still have {}. Without {APP}, you can't use {them} to reverse {installs}.\n",
+        count(others, "other receipt")
+    )
+}
+
+/// What stays after this program has taken itself away.
+#[derive(Debug, Clone, Copy)]
+pub struct Farewell<'a> {
+    pub records: &'a Path,
+    /// Windows can't take away a program that is running, so that one is with the records.
+    pub is_still_there: bool,
+}
+
 /// What happened. Never says "completely" unless it is true.
-pub fn outcome(r: &Receipt, plan: &RemovalPlan, outcome: &Outcome, home: &Path) -> String {
+pub fn outcome(
+    r: &Receipt,
+    plan: &RemovalPlan,
+    outcome: &Outcome,
+    home: &Path,
+    farewell: Option<Farewell>,
+) -> String {
     let name = clean(&r.name);
     let failed = outcome
         .failed
@@ -835,7 +862,25 @@ pub fn outcome(r: &Receipt, plan: &RemovalPlan, outcome: &Outcome, home: &Path) 
     if plan.from_library {
         return text;
     }
-    text + &format!("\nIts record and backups are kept. To delete those too: {APP} forget {name}\n")
+    let Some(Farewell {
+        records,
+        is_still_there,
+    }) = farewell
+    else {
+        return text
+            + &format!(
+                "\nIts record and backups are kept. To delete those too: {APP} forget {name}\n"
+            );
+    };
+    let program = match is_still_there {
+        true => format!(", and so is the copy of {APP} that is running right now"),
+        false => String::new(),
+    };
+    let records = tilde(records, home);
+    text + &format!(
+        "\nYour receipts and backups are kept in {records}{program}. You can delete that folder \
+         when you don't need it any more.\n"
+    )
 }
 
 /// Says where the list that follows comes from.
@@ -1428,7 +1473,7 @@ mod tests {
             unsure: 3,
             ..RemovalPlan::default()
         };
-        let s = outcome(&r, &plan, &Outcome::default(), &home());
+        let s = outcome(&r, &plan, &Outcome::default(), &home(), None);
         let line = "Not touched: 3 other changes, probably from other programs.";
         assert!(s.contains(line), "{s}");
     }
@@ -1582,7 +1627,7 @@ mod tests {
             let r = receipt("x", changes);
             [
                 (preview(&plan, &home(), true), 4),
-                (outcome(&r, &plan, &end, &home()), 4),
+                (outcome(&r, &plan, &end, &home(), None), 4),
                 (full(&r, &home()), 1),
             ]
         };

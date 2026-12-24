@@ -103,6 +103,12 @@ impl System for FakeSystem {
         self.write(&state)
     }
 
+    fn add_path_entry(&mut self, entry: &str) -> anyhow::Result<()> {
+        let mut state = self.read()?;
+        state.path.push((Scope::User, entry.into()));
+        self.write(&state)
+    }
+
     fn remove_item(&mut self, item: &SystemItem, _backup_dir: &Path) -> anyhow::Result<()> {
         if self.package(item).needed {
             return Err(StillNeeded("required by other".into()).into());

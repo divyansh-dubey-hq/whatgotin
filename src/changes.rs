@@ -1482,6 +1482,9 @@ mod tests {
             fn remove_path_entry(&mut self, _: Scope, _: &str) -> anyhow::Result<()> {
                 Ok(())
             }
+            fn add_path_entry(&mut self, _: &str) -> anyhow::Result<()> {
+                Ok(())
+            }
             fn remove_item(&mut self, _: &SystemItem, _: &Path) -> anyhow::Result<()> {
                 Ok(())
             }

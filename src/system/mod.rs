@@ -107,6 +107,8 @@ pub trait System: Sync {
     fn read(&self) -> anyhow::Result<SystemState>;
     fn is_admin(&self) -> bool;
     fn remove_path_entry(&mut self, scope: Scope, entry: &str) -> anyhow::Result<()>;
+    /// Adds a folder at the end of your own PATH.
+    fn add_path_entry(&mut self, entry: &str) -> anyhow::Result<()>;
     /// Saves what it removes in `backup_dir` first. For a registry key, the value lists the keys in
     /// it that may go with it.
     fn remove_item(&mut self, item: &SystemItem, backup_dir: &Path) -> anyhow::Result<()>;
@@ -161,6 +163,14 @@ pub fn without_entry(path: &str, entry: &str, separator: char) -> Option<String>
     let at = exact.or_else(|| parts.iter().rposition(|p| same_entry(p, entry)))?;
     parts.remove(at);
     Some(parts.join(&separator.to_string()))
+}
+
+/// Adds an entry at the end of a PATH, so that `without_entry` gives back exactly what was there.
+pub fn with_entry(path: &str, entry: &str, separator: char) -> String {
+    match path.is_empty() {
+        true => entry.into(),
+        false => format!("{path}{separator}{entry}"),
+    }
 }
 
 /// Whether two PATH entries mean the same folder, such as `%USERPROFILE%\\bin` and `C:\\me\\bin\\`.
@@ -614,8 +624,10 @@ mod tests {
         assert_eq!(fake.read().unwrap(), state);
         fake.remove_path_entry(Scope::User, "a").unwrap();
         fake.remove_item(&program("demo"), dir.path()).unwrap();
+        fake.add_path_entry("c").unwrap();
         let left = fake.read().unwrap();
-        assert_eq!(left.path, vec![(Scope::User, "b".to_string())]);
+        let entries = ["b", "c"].map(|entry| (Scope::User, entry.to_string()));
+        assert_eq!(left.path, entries);
         assert!(left.items.is_empty());
     }
 
@@ -645,6 +657,22 @@ mod tests {
         assert_eq!(without_entry("x", "x", ';').as_deref(), Some(""));
         // `X\` is somebody else's way to write it, so the exact copy goes first.
         assert_eq!(without_entry(r"x;y;X\", "x", ';').as_deref(), Some(r"y;X\"));
+    }
+
+    #[test]
+    fn an_added_path_entry_can_be_taken_back_exactly() {
+        for path in [
+            "",
+            r"C:\a",
+            r"C:\a;%USERPROFILE%\bin;",
+            r"C:\new;;C:\a",
+            ";",
+        ] {
+            let added = with_entry(path, r"C:\new", ';');
+            assert!(added.starts_with(path) && added.ends_with(r"C:\new"));
+            assert_eq!(without_entry(&added, r"C:\new", ';').as_deref(), Some(path));
+        }
+        assert_eq!(with_entry("a:b", "c", ':'), "a:b:c");
     }
 
     #[test]
