@@ -8,9 +8,11 @@ use crate::removal;
 use crate::report::{self, print};
 use crate::run::{self, Options};
 use crate::secrets::{hide, without_passwords};
+use crate::setup::{Around, set_up};
 use crate::system::this_computer;
-use anyhow::bail;
+use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
+use std::io::{IsTerminal, stdin, stdout};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -96,19 +98,56 @@ enum Command {
         #[arg(long, conflicts_with = "full")]
         json: bool,
     },
+    /// Put this program in its place, so that every terminal finds it. Shows what will happen and asks
+    /// first. To take it away again: `remove whatgotin`
+    Setup {
+        /// Don't ask
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Time one listing of this computer. Prints counts only
     #[command(hide = true)]
     DebugList,
 }
 
 pub fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("{APP}: {}", report::error(&error));
-            ExitCode::FAILURE
-        }
+    let someone_is_here = stdin().is_terminal() && stdout().is_terminal();
+    let arguments = std::env::args_os().len() - 1;
+    let is_clicked = is_double_click(arguments, someone_is_here, programs_in_this_window());
+    let cli = match is_clicked {
+        true => Cli {
+            command: Command::Setup { yes: false },
+        },
+        false => Cli::parse(),
+    };
+    let code = run(cli).unwrap_or_else(|error| {
+        eprintln!("{APP}: {}", report::error(&error));
+        ExitCode::FAILURE
+    });
+    if is_clicked {
+        eprint!("\nPress Enter to close this window. ");
+        let _ = stdin().read_line(&mut String::new());
     }
+    code
+}
+
+/// Windows makes a new window for a double-click, and closes it as soon as we are done. In a terminal,
+/// at least the shell is in the window too.
+fn is_double_click(arguments: usize, someone_is_here: bool, programs_in_window: u32) -> bool {
+    arguments == 0 && someone_is_here && programs_in_window == 1
+}
+
+/// Zero, if there is no window or no telling.
+fn programs_in_this_window() -> u32 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::GetConsoleProcessList;
+        let mut ids = [0; 2];
+        // SAFETY: the list has as much space as we say. If it is too little, only the number comes.
+        unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) }
+    }
+    #[cfg(not(windows))]
+    0
 }
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
@@ -117,7 +156,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         dir: places.data_dir.clone(),
     };
     let home = &places.roots[0];
-    let ours = matches!(cli.command, Command::Run { .. } | Command::Finish { .. });
+    let ours = matches!(
+        cli.command,
+        Command::Run { .. } | Command::Finish { .. } | Command::Setup { .. }
+    );
     if !ours && run::is_unfinished(&store) {
         eprintln!("{APP}: an install wasn't finished being recorded. Finish it with: {APP} finish");
     }
@@ -182,6 +224,15 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             } else {
                 report::summary(&receipt, home)
             })?;
+        }
+        Command::Setup { yes } => {
+            let program = std::env::current_exe().and_then(std::fs::read);
+            let program = program.context("can't read this program")?;
+            let mut system = this_computer();
+            let around = Around::here();
+            if !set_up(&program, yes, &around, &places, &mut *system, &store)? {
+                return Ok(ExitCode::FAILURE);
+            }
         }
         Command::DebugList => {
             let start = std::time::Instant::now();
@@ -298,4 +349,19 @@ fn list(store: &Store, json: bool) -> anyhow::Result<()> {
     };
     let rows: Vec<_> = receipts.iter().map(row).collect();
     print(&report::json(&rows)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_double_click_starts_the_setup() {
+        assert!(is_double_click(0, true, 1));
+        // With a command, in a script, in a terminal, or if there is no telling.
+        assert!(!is_double_click(1, true, 1));
+        assert!(!is_double_click(0, false, 1));
+        assert!(!is_double_click(0, true, 2));
+        assert!(!is_double_click(0, true, 0));
+    }
 }

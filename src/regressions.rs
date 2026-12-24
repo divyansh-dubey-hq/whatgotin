@@ -389,6 +389,9 @@ impl System for RealUninstaller {
     fn remove_path_entry(&mut self, s: Scope, e: &str) -> anyhow::Result<()> {
         self.0.remove_path_entry(s, e)
     }
+    fn add_path_entry(&mut self, e: &str) -> anyhow::Result<()> {
+        self.0.add_path_entry(e)
+    }
     fn remove_item(&mut self, i: &SystemItem, b: &Path) -> anyhow::Result<()> {
         self.0.remove_item(i, b)
     }

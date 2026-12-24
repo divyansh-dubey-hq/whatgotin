@@ -12,3 +12,6 @@ The first version, for Windows, macOS and Linux.
 - `remove` reverses an install. It shows everything first, moves files to the trash, and keeps what may
   be yours.
 - A library of well-known tools, so that `remove` also works for those that you installed before.
+- `setup` puts `whatgotin` on your PATH. It shows what it will change first, and saves a receipt of that, so
+  that `remove whatgotin` takes it away again. On Windows, a double-click on the program starts it.
+- One command to install it, for Windows and for macOS and Linux.

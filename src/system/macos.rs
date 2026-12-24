@@ -70,6 +70,10 @@ impl System for RealSystem {
         bail!("{entry}: PATH is set by settings files on macOS")
     }
 
+    fn add_path_entry(&mut self, entry: &str) -> anyhow::Result<()> {
+        bail!("{entry}: PATH is set by settings files on macOS")
+    }
+
     fn remove_item(&mut self, item: &SystemItem, _backup_dir: &Path) -> anyhow::Result<()> {
         match item.kind {
             // Stops it now. Its file is removed along with the other files.

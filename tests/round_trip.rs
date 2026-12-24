@@ -16,8 +16,12 @@ const INSTALL: &str = if cfg!(windows) {
 
 fn tool(args: &[&str]) -> String {
     let program = assert_cmd::cargo::cargo_bin(env!("CARGO_PKG_NAME"));
+    tell(Command::new(program), args)
+}
+
+fn tell(mut program: Command, args: &[&str]) -> String {
     let start = Instant::now();
-    let out = Command::new(program).args(args).output().unwrap();
+    let out = program.args(args).output().unwrap();
     let seconds = start.elapsed().as_secs();
     let text = format!(
         "{}{}",
@@ -184,4 +188,62 @@ fn real_tool_round_trip() {
         let left = leftovers(&before, &places);
         assert!(left.is_empty(), "left behind:\n{}", left.join("\n"));
     }
+    // Not a test of its own: they would run at the same time, and see each other's changes.
+    sets_itself_up_and_goes_again(&before, &places);
+}
+
+/// The same for this program. The one that `setup` put in its place takes itself away.
+fn sets_itself_up_and_goes_again(before: &Snapshot, places: &Places) {
+    let (program, folder) = (places.program(), &places.program_folder);
+    let is_new = |path: &&Path| !path.exists();
+    let highest = program.ancestors().take_while(is_new).last();
+    let highest = highest.expect("it is here already, so this would prove nothing");
+    let path = || this_computer().read().unwrap().path;
+    let is_on_path = || {
+        let mut path = path().into_iter();
+        path.any(|(scope, entry)| scope == Scope::User && Path::new(&entry) == folder)
+    };
+
+    let download = assert_cmd::cargo::cargo_bin(env!("CARGO_PKG_NAME"));
+    let mut setup = Command::new(download);
+    if cfg!(unix) {
+        // On GitHub that folder is on the PATH from the start.
+        setup.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        let mac = cfg!(target_os = "macos");
+        setup.env("SHELL", if mac { "/bin/zsh" } else { "/bin/bash" });
+    }
+    let said = tell(setup, &["setup", "--yes"]);
+    assert!(program.exists());
+    assert_eq!(is_on_path(), cfg!(windows));
+    assert_eq!(said.contains("  + export PATH="), cfg!(unix));
+
+    tell(Command::new(&program), &["show", "whatgotin", "--full"]);
+    let said = tell(Command::new(&program), &["remove", "whatgotin", "--yes"]);
+    assert!(said.contains("Completely removed \"whatgotin\"."));
+    assert!(!highest.exists());
+    assert_eq!(path(), before.system.path);
+    let left = leftovers(before, places);
+    assert!(left.is_empty(), "left behind:\n{}", left.join("\n"));
+    assert!(is_in_the_trash(highest, places), "{highest:?} isn't there");
+}
+
+fn is_in_the_trash(gone: &Path, places: &Places) -> bool {
+    let name = gone.file_name().unwrap();
+    if cfg!(unix) {
+        let trash = match cfg!(target_os = "macos") {
+            true => places.roots[0].join(".Trash"),
+            false => places.roots[0].join(".local/share/Trash/files"),
+        };
+        return trash.join(name).exists();
+    }
+    let script = "
+        $bin = (New-Object -ComObject Shell.Application).NameSpace(10)
+        foreach ($item in @($bin.Items())) {
+            [string]$item.ExtendedProperty('System.Recycle.DeletedFrom') + '\\' + $item.Name
+        }";
+    let list = tell(
+        Command::new("powershell"),
+        &["-NoProfile", "-Command", script],
+    );
+    list.lines().any(|line| Path::new(line.trim()) == gone)
 }

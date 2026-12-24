@@ -101,7 +101,10 @@ fn reason(code: HRESULT) -> String {
         COPYENGINE_E_RECYCLE_FORCE_NUKE | COPYENGINE_E_RECYCLE_BIN_NOT_FOUND => {
             "this disk has no Recycle Bin, or it is turned off"
         }
-        COPYENGINE_E_SHARING_VIOLATION_SRC => "a program is using it",
+        // The second one is what a program that is running gets.
+        COPYENGINE_E_SHARING_VIOLATION_SRC | COPYENGINE_E_SHARING_VIOLATION_DEST => {
+            "a program is using it"
+        }
         COPYENGINE_E_ACCESS_DENIED_SRC | COPYENGINE_E_REQUIRES_ELEVATION => {
             "Windows doesn't allow it"
         }
@@ -173,6 +176,8 @@ mod tests {
         );
         let off = reason(COPYENGINE_E_RECYCLE_FORCE_NUKE);
         assert!(off.contains("turned off"), "{off}");
+        let running = reason(COPYENGINE_E_SHARING_VIOLATION_DEST);
+        assert_eq!(running, "a program is using it");
         // Windows has no text, or a wrong one, for the others of this kind.
         let other = reason(COPYENGINE_E_CANCELLED);
         assert_eq!(other, "the Recycle Bin refused it (0x80270001)");

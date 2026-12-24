@@ -12,6 +12,7 @@ pub mod removal;
 pub mod report;
 pub mod run;
 pub mod secrets;
+pub mod setup;
 pub mod snapshot;
 pub mod ssh;
 pub mod system;

@@ -124,6 +124,24 @@ impl Folder {
 
     /// Writes a file so that a crash leaves either the old version or the new one, never half.
     pub fn write_whole(&self, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+        self.write_as(name, bytes, |_| Ok(()))
+    }
+
+    /// The same for a program, which everyone may start.
+    pub fn write_program(&self, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+        self.write_as(name, bytes, |_file| {
+            #[cfg(unix)]
+            _file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+            Ok(())
+        })
+    }
+
+    fn write_as(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        finish: impl Fn(&File) -> io::Result<()>,
+    ) -> anyhow::Result<()> {
         let part = format!("{name}.new");
         let write = || {
             // From a crash, or a link that would make us write in another place. Windows has links
@@ -132,8 +150,13 @@ impl Folder {
                 self.remove_file(&part)
                     .or_else(|_| self.remove_folder(&part))?;
             }
-            self.create(&part)?.write_all(bytes)?;
+            let mut file = self.create(&part)?;
+            file.write_all(bytes)?;
+            finish(&file)?;
+            // Windows can't move it while it is open.
+            drop(file);
             self.rename(&part, self, name)
+                .inspect_err(|_| drop(self.remove_file(&part)))
         };
         write().with_context(|| {
             let folder = self.real().unwrap_or_default();
@@ -429,6 +452,30 @@ mod tests {
         let folders = ["fish", "fish.away", "fish.out"];
         let texts = folders.map(|f| fs::read(pc.path(&format!("home/.config/{f}/config.fish"))));
         assert!(texts.iter().any(|t| matches!(t, Ok(t) if t == b"new")));
+    }
+
+    #[test]
+    fn a_program_is_replaced_as_a_whole() {
+        let pc = Pc::new();
+        // Half of one, from a crash.
+        pc.write("home/tool.new", "ha");
+        let folder = Folder::open(&pc.path("home"), |_| true).unwrap();
+        for text in ["version 1", "2"] {
+            folder.write_program("tool", text.as_bytes()).unwrap();
+            assert_eq!(pc.read("home/tool"), text);
+            assert!(!folder.has("tool.new"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(pc.path("home/tool")).unwrap().permissions();
+                assert_eq!(mode.mode() & 0o777, 0o755);
+            }
+        }
+        // What is in the way stays, and nothing else is left.
+        pc.write("home/folder/mine", "mine");
+        folder.write_program("folder", b"1").unwrap_err();
+        assert!(!folder.has("folder.new"));
+        assert_eq!(pc.read("home/folder/mine"), "mine");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Reverses an install: decide first, ask, then act.
 pub mod apply;
 pub mod lines;
+pub mod ourselves;
 pub mod plan;
 pub mod trash;
 
@@ -9,7 +10,7 @@ use crate::held;
 use crate::library::{self, Tool};
 use crate::places::{APP, Places, is_inside, path_key, same_path};
 use crate::receipt::{Receipt, Store};
-use crate::report::{self, print};
+use crate::report::{self, Farewell, print};
 use crate::run::known_names;
 use crate::snapshot::Kind;
 use crate::system::{AS_ADMIN, ItemKind, System, SystemItem, expand, sudo};
@@ -152,6 +153,9 @@ pub fn remove_with(
              be yours. So please read the list, and run this again without --yes"
         );
     }
+    if ourselves::is_in(&first.steps, places) {
+        print(&report::receipts_left(others.len()))?;
+    }
     if uninstallers.is_empty() {
         check_admin(&first, places, system, name, "Nothing was removed")?;
     }
@@ -212,10 +216,24 @@ pub fn remove_with(
         Ok(())
     };
     let steps = &last.steps;
+    let is_ours = ourselves::is_in(steps, places);
+    let aside = match ourselves::running_in(steps) {
+        Some(program) if cfg!(windows) => ourselves::step_aside(&program, places, store, is_admin)
+            .inspect_err(|error| {
+                let why = report::error(error);
+                eprintln!("{APP}: the program that is running can't make room: {why}");
+            })
+            .ok(),
+        _ => None,
+    };
+    let farewell = is_ours.then_some(Farewell {
+        records: &store.dir,
+        is_still_there: aside.is_some(),
+    });
     let outcome = apply(
         steps, places, system, trash, store, &saved_as, &originals, &mut note,
     );
-    print(&report::outcome(&receipt, &last, &outcome, home))?;
+    print(&report::outcome(&receipt, &last, &outcome, home, farewell))?;
     let is_open = last.kept.iter().any(|kept| kept.reason.is_open());
     let is_done = !is_open && outcome.failed.is_empty() && outcome.needed.is_empty();
     if tool.is_some() {

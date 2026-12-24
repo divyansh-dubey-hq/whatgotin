@@ -1,11 +1,12 @@
 use super::{AS_ADMIN, expand, may_remove_key, needs_elevation, run, split_command};
 use super::{ItemKind, Scope, System, SystemItem, SystemState, UNKNOWN};
-use super::{only_known_keys, system_program, without_entry};
+use super::{only_known_keys, system_program, with_entry, without_entry};
 use crate::group::Group;
 use crate::held::Folder;
 use crate::places::{is_inside, same_path};
 use crate::run::random_number;
 use anyhow::{Context, bail};
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -16,9 +17,9 @@ use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
 use winreg::types::FromRegValue;
+use winreg::{RegKey, RegValue};
 
 const USER_ENV: &str = r"HKCU\Environment";
 const MACHINE_ENV: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
@@ -79,12 +80,23 @@ impl System for RealSystem {
         let new = without_entry(&now, entry, ';')
             .with_context(|| format!("{entry} is no longer on the PATH"))?;
         // Keep the registry type: %VARIABLES% only work in one of the two.
-        raw.bytes = new
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<u8>>()
-            .into();
+        raw.bytes = registry_text(&new);
+        key.set_raw_value("Path", &raw)?;
+        announce_change();
+        Ok(())
+    }
+
+    fn add_path_entry(&mut self, entry: &str) -> anyhow::Result<()> {
+        let key = open(env_key(Scope::User), KEY_READ | KEY_WRITE)?;
+        let mut raw = match key.get_raw_value("Path") {
+            Err(e) if e.kind() == ErrorKind::NotFound => RegValue {
+                bytes: registry_text(""),
+                vtype: REG_EXPAND_SZ,
+            },
+            found => found?,
+        };
+        let now = String::from_reg_value(&raw)?;
+        raw.bytes = registry_text(&with_entry(&now, entry, ';'));
         key.set_raw_value("Path", &raw)?;
         announce_change();
         Ok(())
@@ -475,6 +487,12 @@ fn save_note(item: &SystemItem, backup_dir: &Path) -> anyhow::Result<()> {
     let mut file = Folder::unheld(backup_dir)?.open_or_create("settings.jsonl")?;
     file.seek(SeekFrom::End(0))?;
     Ok(writeln!(file, "{}", serde_json::to_string(item)?)?)
+}
+
+/// Text the way the registry keeps it.
+fn registry_text(text: &str) -> Cow<'static, [u8]> {
+    let letters = text.encode_utf16().chain([0]);
+    letters.flat_map(u16::to_le_bytes).collect()
 }
 
 /// Tells open programs that PATH or another variable changed, so new terminals see it.
