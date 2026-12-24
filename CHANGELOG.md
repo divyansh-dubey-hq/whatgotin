@@ -2,7 +2,7 @@
 
 <!-- The release only starts with a date here, as in: ## 0.1.0 (2026-12-31) -->
 
-## 0.1.0 (not released yet)
+## 0.1.0 (2026-12-24)
 
 The first version, for Windows, macOS and Linux.
 
