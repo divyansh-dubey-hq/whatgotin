@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Only this page's own files can load, and nothing from anywhere else. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>whatgotin: see what an install changed, and take it back</title>
+<meta name="description" content="Your AI assistant says: “Just run this command.” whatgotin records the install, shows you what it changed on your computer, and can take it back. Free and open source, for Windows, macOS and Linux.">
+<meta name="theme-color" content="#0c1330">
+<link rel="canonical" href="https://divyansh-dubey-hq.github.io/whatgotin/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://divyansh-dubey-hq.github.io/whatgotin/">
+<meta property="og:title" content="What got in?">
+<meta property="og:description" content="Your AI assistant says: “Just run this command.” So you do. But what did it change on your computer?">
+<meta property="og:image" content="https://divyansh-dubey-hq.github.io/whatgotin/preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The words “What got in?” next to a printed receipt of everything that an install changed.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+
+<header class="band top">
+<div class="inner two">
+<div class="intro">
+<nav aria-label="Main">
+<span class="name">whatgotin</span>
+<a class="target" href="https://github.com/divyansh-dubey-hq/whatgotin">Code on GitHub</a>
+</nav>
+<h1>What<br>got in?</h1>
+<p class="hook">Your AI assistant says: “Just run this command.” So you do. But what did it change on your computer?</p>
+<p>whatgotin records an install, shows you what it changed, and can take it back.</p>
+<div class="start">
+<a class="button" href="#get">Get whatgotin</a>
+<span>Free and open source, for Windows, macOS and Linux</span>
+</div>
+</div>
+
+<div class="printer">
+<div class="slot" aria-hidden="true"></div>
+<div class="opening">
+<div class="paper" id="receipt">
+<div class="print">
+<p class="shop">whatgotin</p>
+<p class="for">Receipt for bun, on Linux</p>
+<p class="ran">curl <span>-fsSL</span> https://bun.com/install <span>| bash</span></p>
+<div class="added">
+<h2>Added</h2>
+<p><s>~/.bun</s></p>
+<p class="stamp" aria-hidden="true">REMOVED</p>
+</div>
+<h2>Changed</h2>
+<p><s>~/.bashrc</s></p>
+<p><s>+ # bun</s></p>
+<p><s>+ export BUN_INSTALL="$HOME/.bun"</s></p>
+<p><s>+ export PATH="$BUN_INSTALL/bin:$PATH"</s></p>
+<div class="end" aria-live="polite">
+<p id="before">To reverse all of this:<br><strong>whatgotin remove bun</strong></p>
+<p id="after"><strong>Completely removed "bun".</strong><br>The files are in the trash, in case you want something back.</p>
+</div>
+<button type="button" id="take-back" hidden>Take it all back</button>
+</div>
+<div class="tear" aria-hidden="true"></div>
+</div>
+</div>
+</div>
+</div>
+</header>
+
+<main>
+<section class="band how">
+<div class="inner">
+<h2>Put whatgotin in front of it.</h2>
+<div class="steps">
+<div>
+<h3>Record it</h3>
+<p>The install runs as usual. whatgotin looks at your computer before and after, and compares.</p>
+<p class="command"><strong>whatgotin run</strong> <span>--name bun</span> <span>"curl</span> <span>-fsSL</span> https://bun.com/install <span>| bash"</span></p>
+</div>
+<div>
+<h3>Read it</h3>
+<p>Every file it found, and each line that was added to your shell profile. Also PATH entries, services and startup items.</p>
+<p class="command"><strong>whatgotin show</strong> <span>bun --full</span></p>
+</div>
+<div>
+<h3>Reverse it</h3>
+<p>You see the list first, and nothing happens until you say yes. Files go to your system’s trash.</p>
+<p class="command"><strong>whatgotin remove</strong> bun</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band yours">
+<div class="inner two middle">
+<div>
+<h2>Your own work stays.</h2>
+<p>Did you put notes in the tool’s folder, or add a line of your own to your shell profile? whatgotin tells them apart, and they stay unless you say otherwise.</p>
+<p>Your receipts stay with you, too. They are saved on your computer, and whatgotin itself never goes online.</p>
+</div>
+<div class="list">
+<p class="ran">whatgotin remove greet</p>
+<h3>This will:</h3>
+<p>Trash ~/.greet/bin <span>(1 file, 14 B)</span></p>
+<p>Edit ~/.bashrc <span>(take out 1 added line)</span></p>
+<h3>These will stay:</h3>
+<p><mark>~/.greet/my-notes.txt <span>(5 B)</span></mark></p>
+<p>appeared after the install</p>
+</div>
+</div>
+</section>
+
+<section class="band more">
+<div class="inner two">
+<div>
+<h2>Forgot to record it?</h2>
+<p>It already knows some well-known tools, so <strong>whatgotin remove node</strong> also works for one you never recorded. It’s more careful then, and asks about each place that may hold your own data.</p>
+<dl>
+<div><dt>Windows, macOS and Linux</dt><dd>Bun, Deno</dd></div>
+<div><dt>Windows and Linux</dt><dd>Go, Miniconda, Node, rustup, uv</dd></div>
+<div><dt>Linux</dt><dd>nvm, pyenv</dd></div>
+</dl>
+</div>
+<div>
+<h2>What it can’t do</h2>
+<ul>
+<li><strong>It isn’t a virus scanner.</strong> It doesn’t tell you whether a command is safe. It runs it, and then shows you what it did. An installer that wants to hide something from it can.</li>
+<li><strong>It can’t bring back everything.</strong> What an install overwrote or deleted is gone, except for shell profiles and a few other small settings files.</li>
+<li><strong>It doesn’t look everywhere.</strong> It watches your home folder and the usual places for programs and settings. Files on another drive aren’t recorded.</li>
+</ul>
+</div>
+</div>
+</section>
+
+<section class="band get" id="get">
+<div class="inner">
+<div class="two">
+<div>
+<h2>Keep the receipt.</h2>
+<p>Paste one line into your terminal. It shows you what the setup will change, and asks first.</p>
+<p>Yes, that’s exactly the kind of command this page is about. So read it before you run it: <a href="https://github.com/divyansh-dubey-hq/whatgotin/blob/main/install.ps1">install.ps1</a> and <a href="https://github.com/divyansh-dubey-hq/whatgotin/blob/main/install.sh">install.sh</a> are short. They download the newest release, compare its checksum, and start the setup.</p>
+<p>Changed your mind? <strong>whatgotin remove whatgotin</strong> takes it away again.</p>
+</div>
+<div class="lines">
+<div>
+<h3>Windows, in PowerShell</h3>
+<p class="command" id="line-windows">irm https://github.com/<wbr><span>divyansh-dubey-hq/</span><wbr>whatgotin/<wbr>releases/<wbr>latest/<wbr>download/<wbr>install.ps1 <span>| iex</span></p>
+<button type="button" data-copy="line-windows" hidden>Copy</button>
+</div>
+<div>
+<h3>macOS and Linux</h3>
+<p class="command" id="line-unix">curl <span>-fsSL</span> https://github.com/<wbr><span>divyansh-dubey-hq/</span><wbr>whatgotin/<wbr>releases/<wbr>latest/<wbr>download/<wbr>install.sh <span>| sh</span></p>
+<button type="button" data-copy="line-unix" hidden>Copy</button>
+</div>
+<p class="said" id="said" role="status"></p>
+</div>
+</div>
+<div class="two files">
+<div>
+<h3>Or download it yourself</h3>
+<p>On Windows, the PowerShell line above is easier. If you double-click a file from your browser, Windows warns you, because the program isn’t signed.</p>
+<p>On macOS and Linux, unpack the file and run <strong>./whatgotin setup</strong> in its folder. macOS warns you too. <a href="https://github.com/divyansh-dubey-hq/whatgotin#by-hand">The README shows what to do.</a></p>
+</div>
+<ul>
+<li><a href="https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/download/whatgotin.exe">Windows <span>Download</span></a></li>
+<li><a href="https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/download/whatgotin-aarch64-apple-darwin.tar.gz">macOS, Apple chip <span>Download</span></a></li>
+<li><a href="https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/download/whatgotin-x86_64-apple-darwin.tar.gz">macOS, Intel chip <span>Download</span></a></li>
+<li><a href="https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/download/whatgotin-x86_64-unknown-linux-musl.tar.gz">Linux, Intel or AMD <span>Download</span></a></li>
+<li><a href="https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/download/whatgotin-aarch64-unknown-linux-musl.tar.gz">Linux, ARM <span>Download</span></a></li>
+</ul>
+</div>
+</div>
+</section>
+</main>
+
+<footer class="band">
+<div class="inner">
+<span class="name">whatgotin</span>
+<span>Open source under MIT or Apache-2.0</span>
+<a class="target" href="https://github.com/divyansh-dubey-hq/whatgotin">Code on GitHub</a>
+</div>
+</footer>
+</body>
+</html>
