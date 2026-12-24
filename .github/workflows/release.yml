@@ -8,8 +8,27 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
-    uses: ./.github/workflows/test.yml
+  # Every push to `main` is tested anyway. This only waits until that is done, and never tests twice.
+  tested:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      actions: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          while true; do
+            result="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --branch main --event push \
+              --commit "$GITHUB_SHA" --limit 1 --json status,conclusion --jq '.[] | "\(.status) \(.conclusion)"')"
+            echo "Tests of this commit on main: ${result:-none yet}"
+            case "$result" in
+              "completed success") exit 0 ;;
+              completed*) exit 1 ;;
+            esac
+            sleep 30
+          done
   build:
     strategy:
       matrix:
@@ -72,7 +91,7 @@ jobs:
           if-no-files-found: error
   draft:
     if: github.ref_type == 'tag'
-    needs: [test, build]
+    needs: [tested, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
