@@ -85,12 +85,7 @@ impl User {
 
     /// Opens a folder of this user, or makes it. Never follows a link.
     fn folder(&self, above: &Folder, name: &OsStr) -> anyhow::Result<Folder> {
-        let mine = match above.inner(name) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                above.make_for(name, self.id, self.group)?
-            }
-            found => found?,
-        };
+        let mine = above.find_or_make(name, || above.make_for(name, self.id, self.group))?;
         self.check(&mine)?;
         Ok(mine)
     }
@@ -154,6 +149,28 @@ mod tests {
         for folder in ["", "files", "info"] {
             let mode = fs::metadata(trash.join(folder)).unwrap().mode();
             assert_eq!(mode & 0o777, 0o700, "{folder}");
+        }
+    }
+
+    /// On a new computer there is no trash yet, and more than one program may be about to make it.
+    #[test]
+    fn many_can_make_the_trash_at_the_same_time() {
+        for _ in 0..50 {
+            let dir = tempfile::tempdir().unwrap();
+            let trash = dir.path().join("share/Trash");
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                for number in 0..8 {
+                    let (file, trash, start) =
+                        (dir.path().join(format!("{number}")), &trash, &start);
+                    scope.spawn(move || {
+                        fs::write(&file, "1").unwrap();
+                        start.wait();
+                        User::current().put_path(&file, trash).unwrap();
+                    });
+                }
+            });
+            assert_eq!(fs::read_dir(trash.join("files")).unwrap().count(), 8);
         }
     }
 

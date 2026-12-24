@@ -665,7 +665,11 @@ mod tests {
                 scope.spawn(|| {
                     while !is_done.load(std::sync::atomic::Ordering::SeqCst) {
                         if !is_link(&link) {
+                            // Our folder may be here now, and still get a new file while it goes.
                             let _ = fs::remove_dir_all(&link);
+                            if fs::symlink_metadata(&link).is_ok() {
+                                continue;
+                            }
                             link_dir(&elsewhere, &link);
                         }
                         let _ = fs::remove_dir_all(&away);

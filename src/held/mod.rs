@@ -65,8 +65,17 @@ impl Folder {
     /// Opens a folder in this one, or makes it. Never follows a link.
     pub fn folder(&self, name: impl AsRef<OsStr>) -> io::Result<Folder> {
         let name = name.as_ref();
+        self.find_or_make(name, || self.make(name))
+    }
+
+    /// Another program may make the same folder at the same moment. Then that one is just as good.
+    pub fn find_or_make(
+        &self,
+        name: &OsStr,
+        make: impl FnOnce() -> io::Result<Folder>,
+    ) -> io::Result<Folder> {
         match self.inner(name) {
-            Err(e) if e.kind() == ErrorKind::NotFound => match self.make(name) {
+            Err(e) if e.kind() == ErrorKind::NotFound => match make() {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => self.inner(name),
                 made => made,
             },
@@ -242,6 +251,25 @@ mod tests {
         folder.create("x").unwrap();
         assert_ne!(folder.id("x").unwrap(), id);
         assert_eq!(folder.id("y").unwrap(), id);
+    }
+
+    #[test]
+    fn a_folder_that_somebody_else_makes_first_is_used() {
+        let pc = setup();
+        let above = Folder::unheld(&pc.path("home")).unwrap();
+        let name = OsStr::new("new");
+        let made = above.find_or_make(name, || {
+            pc.write("home/new/theirs", "x");
+            above.make(name)
+        });
+        assert!(made.unwrap().has("theirs"));
+        // But not if it is a link.
+        let name = OsStr::new("link");
+        let made = above.find_or_make(name, || {
+            link_dir(&pc.path("system"), &pc.path("home/link"));
+            above.make(name)
+        });
+        assert!(made.is_err());
     }
 
     #[test]
