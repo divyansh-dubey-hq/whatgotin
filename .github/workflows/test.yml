@@ -1,7 +1,6 @@
 name: test
+# Not for pushes to `main`: only what passed as a pull request gets there, and it had to be up to date.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -10,7 +9,40 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # A filter with `paths` would leave the pull request waiting forever for a test that never starts.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.look.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # GitHub makes a merge for this, and its first parent is the version without the change.
+          fetch-depth: 2
+      - id: look
+        shell: bash
+        run: |
+          code=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files="$(git diff --no-renames --name-only HEAD^1 HEAD)"
+          else
+            files="everything, because someone started this by hand"
+          fi
+          while read -r file; do
+            case "$file" in
+              # Nothing here ends up in the program or its tests. All else is tested, also what is new.
+              "" | README.md | CHANGELOG.md | CONTRIBUTING.md | SECURITY.md) ;;
+              LICENSE-MIT | LICENSE-APACHE | .gitignore) ;;
+              .github/library.sh | .github/workflows/library.yml | .github/workflows/release.yml) ;;
+              *) code=true && echo "Needs tests: $file" ;;
+            esac
+          done <<< "$files"
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
   test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -34,3 +66,21 @@ jobs:
         env:
           # GitHub's disks are very slow the first time a file is looked at. Ask for many at once.
           RAYON_NUM_THREADS: 32
+  # The only check that `main` asks for. GitHub takes skipped tests for passed ones, so this makes sure
+  # that they were only skipped because no code changed.
+  result:
+    if: always()
+    needs: [changes, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          LOOK: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          TESTS: ${{ needs.test.result }}
+        run: |
+          echo "looking at the changes: $LOOK, code changed: $CODE, tests: $TESTS"
+          case "$LOOK $CODE $TESTS" in
+            "success true success" | "success false skipped") ;;
+            *) exit 1 ;;
+          esac

@@ -3,7 +3,7 @@ name: library
 # and adds them to the pull request. Then it runs again, and fails if a file isn't what it recorded.
 on:
   pull_request:
-    paths: ["library/**", ".github/library.sh", ".github/workflows/library.yml"]
+    paths: ["library/**"]
   workflow_dispatch:
     inputs:
       tools:
