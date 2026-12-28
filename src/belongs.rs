@@ -346,7 +346,7 @@ pub struct Clues<'a> {
     names: Vec<String>,
     /// Folders that belong to the tool alone.
     folders: Vec<PathBuf>,
-    added: &'a [AddedTree],
+    added: Vec<&'a AddedTree>,
     places: &'a Places,
 }
 
@@ -354,14 +354,15 @@ impl<'a> Clues<'a> {
     /// `added` are the new files, and `items` the new system items.
     pub fn new(
         own: &Own,
-        added: &'a [AddedTree],
+        added: impl IntoIterator<Item = &'a AddedTree>,
         items: &[SystemItem],
         places: &'a Places,
     ) -> Clues<'a> {
+        let added: Vec<&AddedTree> = added.into_iter().collect();
         let mut folders = own.folders.clone();
-        folders.extend(own_folders(added, places));
+        folders.extend(own_folders(added.iter().copied(), places));
         let mut clues = Clues {
-            names: names_of(own, added, places),
+            names: names_of(own, &added, places),
             folders,
             added,
             places,
@@ -438,12 +439,8 @@ impl<'a> Clues<'a> {
 
     /// Whether one of these paths is in a folder that the install added.
     fn leads_into_a_folder(&self, paths: &str) -> bool {
-        paths.split(';').any(|path| {
-            let path = expand(path);
-            let path = Path::new(path.trim().trim_matches('"'));
-            let mut folders = self.folders.iter();
-            folders.any(|folder| is_inside(path, folder))
-        })
+        let mut folders = self.folders.iter();
+        folders.any(|folder| is_in_list(paths, folder))
     }
 
     /// Whether the install added a folder with exactly this name. Then the name may even be made of
@@ -474,10 +471,51 @@ impl<'a> Clues<'a> {
     }
 }
 
+/// Whether one of these paths is in this folder.
+pub fn is_in_list(paths: &str, folder: &Path) -> bool {
+    paths.split(';').any(|path| {
+        let path = expand(path);
+        is_inside(Path::new(path.trim().trim_matches('"')), folder)
+    })
+}
+
+/// Whether what the system knows about a program leads to something in this folder.
+pub fn leads_into(item: &SystemItem, folder: &Path) -> bool {
+    let runs_from_it = |command: &str| {
+        let programs = service_programs(command);
+        programs.iter().any(|program| is_inside(program, folder))
+    };
+    match item.kind {
+        ItemKind::EnvVar(_) => is_in_list(&item.value, folder),
+        ItemKind::Service | ItemKind::ScheduledTask | ItemKind::Startup => {
+            runs_from_it(&item.value)
+        }
+        ItemKind::InstalledProgram => {
+            let is_its_place = |place: &str| is_in_list(place, folder);
+            item.program_folder().is_some_and(is_its_place)
+                || item.uninstall_command().is_some_and(|c| runs_from_it(&c))
+        }
+        ItemKind::RegistryKey | ItemKind::Package => false,
+    }
+}
+
+/// Whether a folder has exactly the name of the tool. `demo-notes` could be your own.
+pub fn is_called(folder: &str, tool: &str) -> bool {
+    let tool = plain(tool);
+    !tool.is_empty() && plain(folder) == tool
+}
+
+pub fn is_noisy(name: &str) -> bool {
+    NOISY.contains(&name.to_lowercase().as_str())
+}
+
 /// New folders that belong to the tool alone.
-pub fn own_folders(added: &[AddedTree], places: &Places) -> Vec<PathBuf> {
+pub fn own_folders<'a>(
+    added: impl IntoIterator<Item = &'a AddedTree>,
+    places: &Places,
+) -> Vec<PathBuf> {
     let mut own: Vec<PathBuf> = Vec::new();
-    for (path, entry) in added.iter().flat_map(|t| &t.entries) {
+    for (path, entry) in added.into_iter().flat_map(|t| &t.entries) {
         let known = own.last().is_some_and(|folder| path.starts_with(folder));
         if entry.kind == Kind::Dir && !known && !is_shared(path, places) {
             own.push(path.clone());
@@ -487,7 +525,7 @@ pub fn own_folders(added: &[AddedTree], places: &Places) -> Vec<PathBuf> {
 }
 
 /// What the install is called: in the command, and by the folders and files it added.
-fn names_of(own: &Own, trees: &[AddedTree], places: &Places) -> Vec<String> {
+fn names_of(own: &Own, trees: &[&AddedTree], places: &Places) -> Vec<String> {
     let mut names = own.names.clone();
     let mut top: Option<&Path> = None;
     let mut add = |path: &'_ Path, is_folder: bool, inside: &[(PathBuf, Entry)]| {

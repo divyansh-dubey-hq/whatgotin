@@ -182,7 +182,7 @@ fn about(receipt: &Receipt, event: &str, places: &Places) -> Value {
 
 fn skip(cwd: Option<&Path>, places: &Places) -> Vec<PathBuf> {
     let mut skip = noise(places);
-    skip.extend(cwd.and_then(|cwd| project(cwd, &places.roots[0])));
+    skip.extend(cwd.and_then(|cwd| project(cwd, places)));
     skip
 }
 
@@ -237,7 +237,17 @@ pub fn noise(places: &Places) -> Vec<PathBuf> {
 }
 
 /// The project that is worked on. Never a folder where programs are installed.
-fn project(cwd: &Path, home: &Path) -> Option<PathBuf> {
+fn project(cwd: &Path, places: &Places) -> Option<PathBuf> {
+    let home = &places.roots[0];
+    let whole = |top: &Path| {
+        let mut above = cwd.ancestors().take_while(|folder| *folder != top);
+        let whole = above.find(|folder| folder.join(".git").exists());
+        Some(whole.unwrap_or(cwd).to_path_buf())
+    };
+    if places.is_elsewhere(cwd) {
+        let top = places.drives.top_of(cwd).filter(|top| *top != cwd)?;
+        return whole(top);
+    }
     let below = cwd.strip_prefix(home).ok()?;
     let first = below
         .components()
@@ -248,9 +258,7 @@ fn project(cwd: &Path, home: &Path) -> Option<PathBuf> {
     if first.starts_with('.') || ["AppData", "Library"].contains(&first.as_str()) {
         return None;
     }
-    let mut above = cwd.ancestors().take_while(|folder| *folder != home);
-    let whole = above.find(|folder| folder.join(".git").exists());
-    Some(whole.unwrap_or(cwd).to_path_buf())
+    whole(home)
 }
 
 #[cfg(test)]
@@ -263,7 +271,7 @@ mod tests {
         let pc = Pc::new();
         pc.write("home/code/app/.git", "a worktree");
         pc.write("home/code/app/src/deep/x", "x");
-        let home = pc.path("home");
+        pc.write("drive/code/app/.git", "a worktree");
         for (cwd, expected) in [
             ("home/code/app/src/deep", Some("home/code/app")),
             ("home/code/app", Some("home/code/app")),
@@ -273,9 +281,13 @@ mod tests {
             ("home/.local/share/app", None),
             ("home/AppData/Local/app", None),
             ("programs/app", None),
+            ("drive/code/app/src", Some("drive/code/app")),
+            ("drive/other", Some("drive/other")),
+            // That would leave out all of it.
+            ("drive", None),
         ] {
             let expected = expected.map(|folder| pc.path(folder));
-            assert_eq!(project(&pc.path(cwd), &home), expected, "{cwd}");
+            assert_eq!(project(&pc.path(cwd), &pc.places), expected, "{cwd}");
         }
     }
 }

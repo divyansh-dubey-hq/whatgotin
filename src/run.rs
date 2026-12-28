@@ -233,7 +233,10 @@ pub fn look_again(
     system: &dyn System,
     reach: Reach,
 ) -> anyhow::Result<Snapshot> {
-    let mut after = take_within(reach, places, system)?;
+    let mut places = places.clone();
+    // Only these can be compared.
+    places.drives.look_at = before.files.drives.keys().cloned().collect();
+    let mut after = take_within(reach, &places, system)?;
     look_at_new_tasks(before, &mut after, system);
     look_into_new_keys(before, &mut after, system);
     Ok(after)
@@ -347,7 +350,11 @@ pub fn time_each_step(places: &Places, system: &dyn System) -> anyhow::Result<St
     };
     let files = list_files(places);
     let (items, unread) = (files.entries.len(), files.unreadable.len());
-    note("files", format!("{items} items, {unread} unreadable"));
+    let (disks, slow) = (files.drives.len(), files.too_slow.len());
+    note(
+        "files",
+        format!("{items} items, {unread} unreadable, {disks} disks, {slow} too slow"),
+    );
     let state = system.read()?;
     note("system", format!("{} items", state.items.len()));
     let before = Snapshot {
@@ -718,7 +725,8 @@ pub fn suggest_name(changes: &Changes, commands: &[String]) -> String {
 
 /// The names of new folders, the largest one first.
 fn folder_names(changes: &Changes) -> Vec<String> {
-    let mut trees: Vec<_> = changes.added.iter().collect();
+    let elsewhere = &changes.elsewhere.folders;
+    let mut trees: Vec<_> = changes.added.iter().chain(elsewhere).collect();
     trees.sort_by_key(|t| std::cmp::Reverse(t.bytes));
     trees
         .iter()

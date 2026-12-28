@@ -1,5 +1,6 @@
 //! Compares two snapshots and separates the install's work from everything else.
 use crate::belongs::{Clues, belongs, browser_folders, class_name, is_shared, own_folders};
+use crate::elsewhere::{Elsewhere, Found};
 use crate::held;
 use crate::installs::Reach;
 use crate::listing::Listing;
@@ -138,6 +139,9 @@ pub struct Changes {
     pub closed: Vec<PathBuf>,
     /// Files that decide who can sign in with SSH. They are shown, and never changed back.
     pub ssh: ssh::Changes,
+    /// What isn't in a watched place.
+    #[serde(skip_serializing_if = "Elsewhere::is_empty")]
+    pub elsewhere: Elsewhere,
 }
 
 /// What helps tell the tool's files apart from those of other programs.
@@ -235,7 +239,7 @@ pub fn look_into_new_keys(before: &Snapshot, after: &mut Snapshot, system: &dyn 
 
 pub fn compare(before: &Snapshot, after: &Snapshot, own: &Own, places: &Places) -> Changes {
     let mut changes = Changes::default();
-    compare_files(before, after, own, places, &mut changes);
+    let elsewhere = compare_files(before, after, own, places, &mut changes);
     changes.closed = closed(before, after, places);
     let paths: BTreeSet<_> = before
         .settings
@@ -250,6 +254,7 @@ pub fn compare(before: &Snapshot, after: &Snapshot, own: &Own, places: &Places) 
             None => {}
         }
     }
+    changes.elsewhere = Elsewhere::new(elsewhere, before, after, own, &changes.settings, places);
     compare_system(before, after, own, places, &mut changes);
     changes.ssh = ssh::compare(&before.ssh, &after.ssh);
     changes
@@ -286,13 +291,14 @@ fn closed(before: &Snapshot, after: &Snapshot, places: &Places) -> Vec<PathBuf> 
     all.into_iter().cloned().collect()
 }
 
+/// Returns what isn't in a watched place.
 fn compare_files(
     before: &Snapshot,
     after: &Snapshot,
     own: &Own,
     places: &Places,
     out: &mut Changes,
-) {
+) -> Found {
     let settings: HashSet<String> = places.settings_files.iter().map(|p| path_key(p)).collect();
     let (old, new) = (&before.files.entries, &after.files.entries);
     let unreadable_in = |shot: &Snapshot, path: &Path| {
@@ -300,9 +306,14 @@ fn compare_files(
         folders.find(|folder| is_inside(path, folder)).cloned()
     };
 
+    let mut elsewhere = Found::default();
+    let is_unseen =
+        |path: &Path| places.is_elsewhere(path) && !is_on_same_disk(path, before, after);
+
     let (gone, different) = Listing::compare(old, new);
     let mut gone: HashMap<String, (&PathBuf, &Entry)> = gone
         .into_iter()
+        .filter(|(path, _)| !is_unseen(path))
         .map(|(path, entry)| (path_key(path), (path, entry)))
         .collect();
     let mut trees: Vec<(PathBuf, Vec<(PathBuf, Entry)>)> = Vec::new();
@@ -310,6 +321,9 @@ fn compare_files(
 
     // Paths are sorted, so a folder always comes right before its contents.
     for (path, entry, was) in different {
+        if is_unseen(path) {
+            continue;
+        }
         // The same path with different capitals is not a new one.
         let was = was.or_else(|| gone.remove(&path_key(path)).map(|(_, e)| e));
         if was == Some(entry) || settings.contains(&path_key(path)) {
@@ -336,11 +350,30 @@ fn compare_files(
         }
     }
 
+    // What a file is still like after someone has moved it.
+    let id = |path: &Path, entry: &Entry| {
+        let is_file = entry.kind == Kind::File && entry.size > 0;
+        let name = path.file_name().map(|name| name.to_os_string());
+        is_file.then_some((name, entry.size, entry.modified_ms))
+    };
+    let had = gone.values().filter_map(|(path, entry)| id(path, entry));
+    let had: HashSet<_> = had.collect();
+    let is_mine = |(path, entry): &(PathBuf, Entry)| {
+        !had.is_empty() && id(path, entry).is_some_and(|id| had.contains(&id))
+    };
     for (root, entries) in trees {
-        sort_out(root, entries, own, places, out);
+        if !places.is_elsewhere(&root) {
+            sort_out(root, entries, own, places, out);
+        } else if entries.iter().any(is_mine) {
+            elsewhere.moved.push(root);
+        } else {
+            elsewhere.trees.push(AddedTree::new(root, entries));
+        }
     }
     for path in changed {
-        if belongs(path, false, own, places) {
+        if places.is_elsewhere(path) {
+            elsewhere.changed.push(path.clone());
+        } else if belongs(path, false, own, places) {
             out.changed.push(path.clone());
         } else {
             out.unsure.push(path.clone());
@@ -349,6 +382,14 @@ fn compare_files(
     let mut gone: Vec<_> = gone.into_values().collect();
     gone.sort_by_key(|(path, _)| *path);
     for (path, entry) in gone {
+        if places.is_elsewhere(path) {
+            let deleted = &mut elsewhere.deleted;
+            let known = deleted.last().is_some_and(|d| path.starts_with(d));
+            if !known && unreadable_in(after, path).is_none() {
+                deleted.push(path.clone());
+            }
+            continue;
+        }
         let known = out.deleted.last().is_some_and(|d| path.starts_with(d));
         if !known
             && !settings.contains(&path_key(path))
@@ -358,6 +399,17 @@ fn compare_files(
             out.deleted.push(path.clone());
         }
     }
+    elsewhere
+}
+
+/// Whether both looks have seen the disk that this is on. If not, everything there would look new, or
+/// gone.
+fn is_on_same_disk(path: &Path, before: &Snapshot, after: &Snapshot) -> bool {
+    let (old, new) = (&before.files.drives, &after.files.drives);
+    let around = old.keys().chain(new.keys());
+    let around = around.filter(|top| is_inside(path, top));
+    let top = around.max_by_key(|top| top.components().count());
+    top.is_some_and(|top| old.get(top).is_some() && old.get(top) == new.get(top))
 }
 
 /// Decides about a new folder as a whole, unless many programs share it, such as `.config`. Then
@@ -505,6 +557,7 @@ impl Changes {
             not_checked: _,
             closed: _,
             ssh,
+            elsewhere,
         } = self;
         added.is_empty()
             && settings.is_empty()
@@ -517,11 +570,12 @@ impl Changes {
                 .all(|items| items.is_empty())
             && items_changed.is_empty()
             && ssh.is_empty()
+            && elsewhere.folders.is_empty()
     }
 
     /// New folders that belong to the tool alone. A later run may count on those.
     pub fn own_folders(&self, places: &Places) -> Vec<PathBuf> {
-        own_folders(&self.added, places)
+        own_folders(self.added.iter().chain(&self.elsewhere.folders), places)
     }
 
     /// Receipts of older versions blame every system item on the install. This asks for the clues
@@ -532,7 +586,8 @@ impl Changes {
             folders: Vec::new(),
         };
         let added = std::mem::take(&mut self.items_added);
-        let clues = Clues::new(&own, &self.added, &added, places);
+        let trees = self.added.iter().chain(&self.elsewhere.folders);
+        let clues = Clues::new(&own, trees, &added, places);
         let known = &self.items_checked;
         let is_ours = |item: &SystemItem| {
             known.contains(&(item.kind, item.id.clone())) || clues.is_ours(item)
@@ -564,22 +619,33 @@ impl Changes {
     /// `before` and `after` belong to the later one.
     pub fn merge(
         &mut self,
-        new: Changes,
+        mut new: Changes,
         first: &BTreeMap<PathBuf, Vec<u8>>,
         before: &Snapshot,
         after: &Snapshot,
     ) {
-        for path in new.deleted {
-            let known = self.tree_of(&path).map(|tree| {
-                tree.entries.retain(|(p, _)| !p.starts_with(&path));
-                tree.count_bytes();
-            });
-            if known.is_none() {
-                self.deleted.push(path);
+        let elsewhere = &mut new.elsewhere;
+        for (deleted, all) in [
+            (&mut new.deleted, &mut self.deleted),
+            (&mut elsewhere.deleted, &mut self.elsewhere.deleted),
+        ] {
+            for path in std::mem::take(deleted) {
+                let mut trees = self.added.iter_mut().chain(&mut self.elsewhere.folders);
+                match trees.find(|tree| is_inside(&path, &tree.root)) {
+                    Some(tree) => {
+                        tree.entries.retain(|(p, _)| !p.starts_with(&path));
+                        tree.count_bytes();
+                    }
+                    None => all.push(path),
+                }
             }
         }
-        self.added.retain(|tree| !tree.entries.is_empty());
-        for path in new.changed {
+        for trees in [&mut self.added, &mut self.elsewhere.folders] {
+            trees.retain(|tree| !tree.entries.is_empty());
+        }
+        let changed = new.changed.into_iter().map(|path| (path, false));
+        let other = std::mem::take(&mut elsewhere.changed).into_iter();
+        for (path, is_elsewhere) in changed.chain(other.map(|path| (path, true))) {
             let entry = after.files.entries.get(&path);
             let was = before.files.entries.get(&path);
             let known = self.tree_of(&path).and_then(|tree| tree.find(&path));
@@ -589,26 +655,41 @@ impl Changes {
                 if was == Some(old) {
                     *old = *new;
                 }
-            } else if !self.changed.contains(&path) {
-                self.changed.push(path);
-            }
-        }
-        for tree in new.added {
-            match self.tree_of(&tree.root) {
-                Some(known) => {
-                    known.entries.retain(|(p, _)| !p.starts_with(&tree.root));
-                    known.entries.extend(tree.entries);
-                }
-                None => {
-                    self.added.retain(|old| !old.root.starts_with(&tree.root));
-                    self.added.push(tree);
+            } else {
+                let all = match is_elsewhere {
+                    true => &mut self.elsewhere.changed,
+                    false => &mut self.changed,
+                };
+                if !all.contains(&path) {
+                    all.push(path);
                 }
             }
         }
-        for tree in &mut self.added {
-            tree.entries.sort_by(|a, b| a.0.cmp(&b.0));
-            tree.count_bytes();
+        for (new, all) in [
+            (new.added, &mut self.added),
+            (
+                std::mem::take(&mut elsewhere.folders),
+                &mut self.elsewhere.folders,
+            ),
+        ] {
+            for tree in new {
+                match all.iter_mut().find(|old| is_inside(&tree.root, &old.root)) {
+                    Some(known) => {
+                        known.entries.retain(|(p, _)| !p.starts_with(&tree.root));
+                        known.entries.extend(tree.entries);
+                    }
+                    None => {
+                        all.retain(|old| !old.root.starts_with(&tree.root));
+                        all.push(tree);
+                    }
+                }
+            }
+            for tree in all {
+                tree.entries.sort_by(|a, b| a.0.cmp(&b.0));
+                tree.count_bytes();
+            }
         }
+        self.elsewhere.merge(new.elsewhere);
         for edit in new.settings {
             let Some(at) = self.settings.iter().position(|old| old.path == edit.path) else {
                 self.settings.push(edit);
@@ -741,7 +822,8 @@ impl Changes {
     }
 
     fn tree_of(&mut self, path: &Path) -> Option<&mut AddedTree> {
-        self.added.iter_mut().find(|t| is_inside(path, &t.root))
+        let mut trees = self.added.iter_mut().chain(&mut self.elsewhere.folders);
+        trees.find(|t| is_inside(path, &t.root))
     }
 }
 
@@ -830,7 +912,8 @@ fn compare_system(
     let (old, new) = (values(before), values(after));
     let added = only_in(after, &old, &skip);
     let mut removed = only_in(before, &new, &skip);
-    let clues = Clues::new(own, &out.added, &added, places);
+    let trees = out.added.iter().chain(&out.elsewhere.folders);
+    let clues = Clues::new(own, trees, &added, places);
     let (mut ours, mut others): (Vec<_>, Vec<_>) =
         added.into_iter().partition(|item| clues.is_ours(item));
     // A new key can be another program's, or everyone's, with one of the install's own in it.

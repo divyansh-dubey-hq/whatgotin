@@ -15,6 +15,8 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(any(target_os = "linux", test))]
+pub use self::freedesktop::decode_mount;
 #[cfg(target_os = "linux")]
 use self::linux::put;
 #[cfg(target_os = "macos")]

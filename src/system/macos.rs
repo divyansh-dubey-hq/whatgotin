@@ -1,10 +1,16 @@
 use super::unix::{self, names_in, plain_name};
 use super::{ItemKind, Scope, System, SystemItem, SystemState, cron, run, sudo};
+use crate::drives::{Drives, MACOS};
 use crate::held;
 use anyhow::bail;
 use std::path::{Path, PathBuf};
 
 pub struct RealSystem;
+
+/// All others are in `/Volumes`, together with sticks and network drives.
+pub fn drives() -> Drives {
+    Drives::new(vec!["/".into()], Vec::new(), &MACOS)
+}
 
 const HOMEBREW: [&str; 2] = ["/opt/homebrew", "/usr/local"];
 

@@ -29,7 +29,8 @@ impl How {
 pub fn how(path: &Path, receipt: &Receipt) -> Option<How> {
     let changes = &receipt.changes;
     let key = path_key(path);
-    let tree = changes.added.iter().find(|t| is_inside(path, &t.root));
+    let mut trees = changes.added.iter().chain(&changes.elsewhere.folders);
+    let tree = trees.find(|t| is_inside(path, &t.root));
     if tree.is_some_and(|t| t.entries.iter().any(|(p, _)| path_key(p) == key)) {
         Some(How::Added)
     } else if changes
@@ -134,6 +135,19 @@ mod tests {
         assert_eq!(names(&later, &all), ["nvm"]);
         assert_eq!(how(&later, &all[0]), Some(How::InItsFolder));
         assert!(names(&pc.path("home/.nvmrc"), &all).is_empty());
+    }
+
+    #[test]
+    fn finds_the_receipt_for_a_new_folder_elsewhere() {
+        let pc = Pc::new();
+        pc.write("drive/Projects/x", "mine");
+        let all = [pc.install("demo", || {
+            pc.write("drive/sdk/adb", "1");
+            pc.write("drive/Projects/new", "mine");
+        })];
+        assert_eq!(names(&pc.path("drive/sdk/adb"), &all), ["demo"]);
+        // There is no telling who made this one.
+        assert!(names(&pc.path("drive/Projects/new"), &all).is_empty());
     }
 
     #[test]

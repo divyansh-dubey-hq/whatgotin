@@ -1,12 +1,18 @@
 use super::unix::{self, names_in, plain_name};
 use super::{ItemKind, Scope, System, SystemItem, SystemState, cron, sudo};
 use super::{installed_debian_packages, run, system_program};
+use crate::drives::{Drives, from_mounts};
 use crate::held;
 use anyhow::bail;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub struct RealSystem;
+
+pub fn drives() -> Drives {
+    let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
+    from_mounts(&String::from_utf8_lossy(&mounts))
+}
 
 /// These remove commands refuse when another package still needs this one. The friendlier ones,
 /// such as `apt remove -y`, would take that other package away too.

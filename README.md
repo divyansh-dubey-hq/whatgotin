@@ -197,9 +197,9 @@ whatgotin has recorded this install:
   something else changed on your computer before your next message. Claude Code doesn't say which it was.
 - If two installs run at the same time, they share a receipt. If the other one is in another session, you are
   told that the receipt has to wait for it.
-- For an install, it looks at your computer twice. On a laptop with 650,000 files that takes about 3 seconds
-  each time, and longer for the first one after a restart. For any other command, all of it together takes
-  about 0.04 seconds.
+- For an install, it looks at your computer twice. On a laptop with 900,000 files and folders that takes 3 to
+  5 seconds each time, and longer for the first one after a restart. For any other command, all of it together
+  takes about 0.04 seconds.
 
 It goes by what the command says. So it misses an install that is hidden in something else, such as a script of
 your project or `make setup`. Use `run` for those, or put `start` and `stop` around them.
@@ -230,11 +230,13 @@ The saved record of an install is called a receipt.
   one.
 - **`whatgotin show <name>`** shows what an install added and changed.
   With `--full` it lists every file. With `--markdown` you can paste it into an issue or a chat: it says `~`
-  instead of your home folder, so your user name isn't in there.
+  instead of your home folder, so your user name isn't in there. It also leaves out the names of files
+  elsewhere that may be your own work.
 - **`whatgotin owns <path>`** says which install a file or folder came from. For a shell profile, such as
   `whatgotin owns ~/.zshrc`, it also shows the lines that each install wrote.
 - **`whatgotin remove <name>`** reverses an install. It shows what will happen and asks first.
-  With `--yes` or `-y` it doesn't ask, and still keeps anything that may be yours.
+  With `--yes` or `-y` it doesn't ask, and still keeps anything that may be yours, also new folders
+  [elsewhere](#the-rest-of-your-drives).
 - **`whatgotin forget <name>`** deletes the record and backups of an install that you have removed.
   Without a name, it deletes all of those. This is for good, so it asks first. On macOS and Linux it
   doesn't work with `sudo`.
@@ -292,6 +294,32 @@ If something can run without you starting it, the receipt says so, and when:
             in the background: DemoService
 ```
 
+### The rest of your drives
+
+An install can also put things somewhere else, such as Android Studio in `D:\Android`. So `whatgotin` looks at
+the rest of every built-in drive too. Nothing has to be set up for that. Your own work is on the same drives,
+so what changed there has lines of its own:
+
+```text
+  Elsewhere 1 new folder  D:\Android  (81,040 files)
+            2 other changes, maybe your own work. A removal leaves those alone
+```
+
+- **A completely new folder** can go with the install. `remove` asks about each one, with its whole path, and
+  only a yes removes it. `--yes` doesn't count for these. It has to be at the top of a drive, be named after
+  the tool, or be where something else of the install leads to, such as a new entry in the PATH. If a file in
+  it was yours before, for example because you renamed the folder, it's only listed.
+- **Anything else** is only listed. `whatgotin` never removes a new file in a folder that you already had.
+
+It leaves out the folders of the system, such as `C:\Windows` or `/usr`, personal folders such as Documents,
+the home folders of other people, USB sticks and network drives. On macOS it also leaves out all other disks,
+and on Linux those with a file system of Windows.
+
+If all of that takes longer than 30 seconds, for example on an old and very full disk, it goes on without the
+drives that weren't done. The receipt then names them.
+
+### Files and settings
+
 It notes the name, size and date of each file, not what is in it. Shell profiles and a few other
 small settings files, such as `.gitconfig` and `.npmrc`, are an exception. If an install changes one
 of those, `whatgotin` keeps a copy of the old version, so that it can put it back. The other exception
@@ -336,14 +364,18 @@ them:
 - Documents, Desktop, Downloads, Pictures, Music, and Videos or Movies
 - OneDrive, Dropbox, Google Drive and iCloud folders in your home folder
 
+The same goes for folders with these names at the top of a drive, such as `D:\Documents`.
+
 So if an installer puts something there, the receipt doesn't show it. There are two exceptions: the
 check for SSH keys, and your PowerShell profile, which Windows keeps in Documents. `remove` can take the
 install's lines out of that profile again.
 
 It also never removes:
 
-- files outside the watched places, or behind a link to another place. With admin rights, it doesn't
-  read or change settings files behind such a link either
+- files outside the watched places, apart from new folders [elsewhere](#the-rest-of-your-drives) that you
+  agree to one by one
+- files behind a link to another place. With admin rights, it doesn't read or change settings files behind
+  such a link either
 - changes that probably came from other programs, such as an update of Windows at the same time. The
   receipt lists them as "Unsure"
 - things your computer needs, such as Windows' own PATH entries or the `systemd` package
@@ -379,7 +411,10 @@ It also never removes:
   usual places. If you chose another folder during an install, it can only find the tool's uninstaller.
 - What an install overwrote or deleted can't be brought back. Only shell profiles and the other small
   settings files can.
-- It only sees the places listed above. Files on another drive, for example, aren't recorded.
+- It doesn't see changes in the folders of the system, such as `C:\Windows`, or on USB sticks and network
+  drives.
+- If you make a new folder at the top of a drive while something installs, it looks like a part of the install.
+  `remove` asks before it goes.
 - If something else adds files at the same time, those can end up in the receipt too. Read what `remove`
   shows you before you say yes.
 - A service, scheduled task, registry key or other system setting can stay behind if nothing about it

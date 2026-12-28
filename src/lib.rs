@@ -2,6 +2,8 @@ pub mod auto;
 pub mod belongs;
 pub mod changes;
 pub mod cli;
+pub mod drives;
+pub mod elsewhere;
 #[cfg(windows)]
 mod group;
 pub mod held;

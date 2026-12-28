@@ -73,26 +73,34 @@ pub fn remove_with(
 ) -> anyhow::Result<bool> {
     // Asked again later, because our folder could be another one by then.
     let others_could = held::others_can_write(&store.dir);
-    let home = &places.roots[0];
+    let mut places = places.clone();
+    // Only what the receipt knows matters.
+    places.drives.look_at = Vec::new();
+    let home = &places.roots[0].clone();
     // Windows can't move a folder that a program is working in, and that could be us.
     let _ = std::env::set_current_dir(home);
 
     eprintln!("{APP}: looking at your computer...");
-    let look = |receipt: &Receipt, system: &dyn System| -> anyhow::Result<Snapshot> {
+    let look = |receipt: &Receipt, places: &Places, system: &dyn System| {
         let mut now = take(places, system)?;
         look_into_keys(&mut now, &receipt.changes.items_added, system);
-        Ok(now)
+        anyhow::Ok(now)
     };
     let (mut receipt, now) = match tool {
         Some(tool) => {
-            let now = take(places, system)?;
-            (tool.receipt(&now, places), now)
+            let now = take(&places, system)?;
+            (tool.receipt(&now, &places), now)
         }
         None => {
             let mut receipt = store.load(name)?;
             let names = known_names(&receipt);
-            receipt.changes.check_items(names, places);
-            let now = look(&receipt, system)?;
+            receipt.changes.check_items(names, &places);
+            let changes = &receipt.changes;
+            let folders = changes.elsewhere.folders.iter().map(|tree| &tree.root);
+            let closed = changes.closed.iter();
+            let closed = closed.filter(|folder| places.is_elsewhere(folder));
+            places.drives.look_at = folders.chain(closed).cloned().collect();
+            let now = look(&receipt, &places, system)?;
             (receipt, now)
         }
     };
@@ -113,7 +121,11 @@ pub fn remove_with(
     // Nobody can change the library, but it only knows where things usually are.
     let others_could = others_could || held::others_can_write(&store.dir) || tool.is_some();
     let is_admin = system.is_admin();
-    let decide = |receipt: &Receipt, now: &Snapshot, approved: &[PathBuf], system: &dyn System| {
+    let decide = |receipt: &Receipt,
+                  now: &Snapshot,
+                  places: &Places,
+                  approved: &[PathBuf],
+                  system: &dyn System| {
         let mut plan = plan(receipt, now, &others, places, approved);
         if tool.is_some() {
             library::keep_yours(&mut plan, approved);
@@ -122,9 +134,9 @@ pub fn remove_with(
         plan.find_uninstallers(system, is_admin);
         plan
     };
-    let first = decide(&receipt, &now, &[], system);
+    let first = decide(&receipt, &now, &places, &[], system);
     let must_read =
-        is_admin && first.steps.iter().any(|step| step.reaches_others(places)) && others_could;
+        is_admin && first.steps.iter().any(|step| step.reaches_others(&places)) && others_could;
     print(&report::preview(&first, home, must_read))?;
     if must_read && yes {
         let why = match tool {
@@ -154,25 +166,33 @@ pub fn remove_with(
              be yours. So please read the list, and run this again without --yes"
         );
     }
-    if ourselves::is_in(&first.steps, places) {
+    if ourselves::is_in(&first.steps, &places) {
         print(&report::receipts_left(others.len()))?;
-        if auto::is_on(places, is_admin) {
+        if auto::is_on(&places, is_admin) {
             print("This also turns off the automatic receipts in Claude Code.\n")?;
         }
     }
     if uninstallers.is_empty() {
-        check_admin(&first, places, system, name, "Nothing was removed")?;
+        check_admin(&first, &places, system, name, "Nothing was removed")?;
     }
     if !first.steps.is_empty() && !yes && !go_ahead(&first, home, must_read)? {
         eprintln!("Nothing was changed.");
         return Ok(false);
     }
+    let mut declined = Vec::new();
+    if !yes {
+        let may_go = |path: &Path| is_admin || !places.needs_admin(path);
+        let answers = ask_about_elsewhere(&first, &receipt, home, may_go, name)?;
+        (places.drives.agreed, declined) = answers;
+    }
     let approved = match tool {
         _ if yes => Vec::new(),
         Some(_) => ask_about_each(&first, home)?,
-        None => ask_about_later_files(&first)?,
+        None if places.drives.agreed.is_empty() => ask_about_later_files(&first)?,
+        None => ask_about_later_files(&decide(&receipt, &now, &places, &[], system))?,
     };
-    let agreed = decide(&receipt, &now, &approved, system);
+    let mut agreed = decide(&receipt, &now, &places, &approved, system);
+    agreed.note_declined(&declined);
     let runs_them = |plan: &RemovalPlan| -> anyhow::Result<bool> {
         Ok(tool.is_none() || uninstallers.is_empty() || ask_about_uninstallers(plan, home)?)
     };
@@ -194,8 +214,9 @@ pub fn remove_with(
         }
     }
     // Look again: the uninstaller did some of the work, and time has passed.
-    let now = look(&receipt, system)?;
-    let last = decide(&receipt, &now, &approved, system);
+    let now = look(&receipt, &places, system)?;
+    let mut last = decide(&receipt, &now, &places, &approved, system);
+    last.note_declined(&declined);
     if !last
         .steps
         .iter()
@@ -203,7 +224,7 @@ pub fn remove_with(
     {
         bail!("something changed while waiting for your answer. Run this again to see what");
     }
-    check_admin(&last, places, system, name, "Nothing else was removed")?;
+    check_admin(&last, &places, system, name, "Nothing else was removed")?;
 
     let saved_as = receipt.name.clone();
     // The settings steps look for lines and PATH entries, not for one certain file. A second try
@@ -220,14 +241,14 @@ pub fn remove_with(
         Ok(())
     };
     let steps = &last.steps;
-    let is_ours = ourselves::is_in(steps, places);
+    let is_ours = ourselves::is_in(steps, &places);
     // First, because without the program every command of an agent would end with a message.
-    if is_ours && let Err(error) = auto::turn_off(places, is_admin) {
+    if is_ours && let Err(error) = auto::turn_off(&places, is_admin) {
         let why = report::error(&error);
         eprintln!("{APP}: the hooks for Claude Code are still in its settings: {why}");
     }
     let aside = match ourselves::running_in(steps) {
-        Some(program) if cfg!(windows) => ourselves::step_aside(&program, places, store, is_admin)
+        Some(program) if cfg!(windows) => ourselves::step_aside(&program, &places, store, is_admin)
             .inspect_err(|error| {
                 let why = report::error(error);
                 eprintln!("{APP}: the program that is running can't make room: {why}");
@@ -240,7 +261,7 @@ pub fn remove_with(
         is_still_there: aside.is_some(),
     });
     let outcome = apply(
-        steps, places, system, trash, store, &saved_as, &originals, &mut note,
+        steps, &places, system, trash, store, &saved_as, &originals, &mut note,
     );
     print(&report::outcome(&receipt, &last, &outcome, home, farewell))?;
     let is_open = last.kept.iter().any(|kept| kept.reason.is_open());
@@ -261,7 +282,7 @@ pub fn remove_with(
         return Ok(false);
     }
     store.archive(name)?;
-    if library::find(name)?.is_some_and(|tool| tool.is_here(places)) {
+    if library::find(name)?.is_some_and(|tool| tool.is_here(&places)) {
         print(&report::library_knows_more(name))?;
     }
     Ok(true)
@@ -393,6 +414,43 @@ fn go_ahead(plan: &RemovalPlan, home: &Path, saw_everything: bool) -> anyhow::Re
     }
 }
 
+/// One question for each new folder that isn't in a watched place. Returns those that may go, and those
+/// that you want to keep.
+fn ask_about_elsewhere(
+    plan: &RemovalPlan,
+    receipt: &Receipt,
+    home: &Path,
+    may_go: impl Fn(&Path) -> bool,
+    name: &str,
+) -> anyhow::Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let (mut agreed, mut declined) = (Vec::new(), Vec::new());
+    for tree in &receipt.changes.elsewhere.folders {
+        let is_it = |kept: &plan::Kept| {
+            matches!((&kept.what, &kept.reason), (Thing::Path(path), KeepReason::Elsewhere { .. })
+                if *path == tree.root)
+        };
+        if !plan.kept.iter().any(is_it) {
+            continue;
+        }
+        let folder = report::tilde(&tree.root, home);
+        if !may_go(&tree.root) {
+            eprintln!(
+                "{folder} needs admin rights to go, so it stays for now. {}",
+                how_as_admin(name)
+            );
+            continue;
+        }
+        let files = report::count(tree.file_count(), "file");
+        let much = format!("({files}, {})", report::size(tree.bytes));
+        let question = format!("{folder} {much} was new with this install. Remove it too?");
+        match ask(&question)? {
+            true => agreed.push(tree.root.clone()),
+            false => declined.push(tree.root.clone()),
+        }
+    }
+    Ok((agreed, declined))
+}
+
 fn ask_about_later_files(plan: &RemovalPlan) -> anyhow::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let mut bytes = 0;
@@ -501,21 +559,24 @@ fn check_admin(
             .collect(),
         10,
     );
-    let how = if cfg!(windows) {
-        AS_ADMIN.to_string()
-    } else {
-        // The administrator may not have this program on the PATH.
-        let program = std::env::current_exe().unwrap_or_else(|_| APP.into());
-        let data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        // Others don't count.
-        let data_home = data_home.filter(|folder| folder.is_absolute());
-        let command = sudo::command(&program, name, data_home.as_deref());
-        format!("Run it like this: {command}")
-    };
     bail!(
-        "these need admin rights:\n  {}\n{so_far}. {how}",
-        list.join("\n  ")
+        "these need admin rights:\n  {}\n{so_far}. {}",
+        list.join("\n  "),
+        how_as_admin(name)
     )
+}
+
+fn how_as_admin(name: &str) -> String {
+    if cfg!(windows) {
+        return AS_ADMIN.to_string();
+    }
+    // The administrator may not have this program on the PATH.
+    let program = std::env::current_exe().unwrap_or_else(|_| APP.into());
+    let data_home = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    // Others don't count.
+    let data_home = data_home.filter(|folder| folder.is_absolute());
+    let command = sudo::command(&program, name, data_home.as_deref());
+    format!("Run it like this: {command}")
 }
 
 fn run_official(step: &Step, system: &mut dyn System) -> anyhow::Result<()> {

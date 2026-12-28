@@ -7,8 +7,11 @@
 - **Automatic receipts in Claude Code.** After `whatgotin auto on`, whatever it installs on your computer gets a
   receipt by itself. It never changes or stops a command. `whatgotin auto off` ends it.
 - `start` and `stop` record everything in between, for installs with more than one command.
+- It looks at every built-in drive now, so it also finds `D:\Android` or `/srv/app`. What changed there is listed
+  as "Elsewhere". Only completely new folders can be removed, and `remove` asks about each one.
 - Much faster. On a laptop with 730,000 files and folders, each look at the computer took 4.3 seconds and now
-  takes 2.5. Comparing two of them took 6.4 seconds and now takes less than 0.1.
+  takes 2.5. Comparing two of them took 6.4 seconds and now takes less than 0.1. The rest of the drives, with
+  170,000 more, adds less than a second.
 - A receipt says what can run without you starting it: when you sign in, at set times or in the background.
 - `show --markdown` prints a receipt for an issue or a chat, without your user name.
 - `owns ~/.zshrc` shows the lines that each install wrote there.

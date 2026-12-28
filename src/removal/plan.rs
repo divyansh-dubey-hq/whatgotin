@@ -110,6 +110,10 @@ pub enum KeepReason {
     MayBeYours,
     /// A link where the library has a program, but it leads to something else.
     LinkTo(PathBuf),
+    /// It isn't in a watched place, so it needs a yes of its own.
+    Elsewhere {
+        declined: bool,
+    },
 }
 
 impl KeepReason {
@@ -124,6 +128,7 @@ impl KeepReason {
                 | WrongBackup
                 | LeadsElsewhere
                 | Uninstaller { .. }
+                | Elsewhere { declined: false }
         )
     }
 }
@@ -154,6 +159,8 @@ pub struct RemovalPlan {
     pub lost: Vec<Thing>,
     /// How many changes are probably from other programs.
     pub unsure: usize,
+    /// How many changes on the disks are maybe your own work.
+    pub elsewhere: usize,
     /// What steps change in a settings file, to show it.
     pub edits: Vec<(Step, Vec<Edit>)>,
     /// Nobody recorded the install, so this can't be complete.
@@ -257,6 +264,17 @@ impl RemovalPlan {
         }
     }
 
+    /// Notes which new folders elsewhere you wanted to keep.
+    pub fn note_declined(&mut self, folders: &[PathBuf]) {
+        for kept in &mut self.kept {
+            if let (Thing::Path(path), KeepReason::Elsewhere { declined }) =
+                (&kept.what, &mut kept.reason)
+            {
+                *declined = folders.contains(path);
+            }
+        }
+    }
+
     pub fn keep(&mut self, what: Thing, reason: KeepReason) {
         self.kept.push(Kept {
             what,
@@ -277,6 +295,7 @@ pub fn plan(
     let changes = &receipt.changes;
     let mut plan = RemovalPlan {
         unsure: changes.unsure.len() + changes.items_unsure.len(),
+        elsewhere: changes.elsewhere.others(),
         ..RemovalPlan::default()
     };
     let mut settings = RemovalPlan::default();
@@ -290,9 +309,8 @@ pub fn plan(
         shared: others
             .iter()
             .flat_map(|r| {
-                r.changes
-                    .added
-                    .iter()
+                let trees = r.changes.added.iter().chain(&r.changes.elsewhere.folders);
+                trees
                     .flat_map(|t| &t.entries)
                     .map(|(p, _)| (key(p), r.name.as_str()))
             })
@@ -312,6 +330,9 @@ pub fn plan(
     };
     for tree in &changes.added {
         plan_tree(tree, &look, &mut plan);
+    }
+    for tree in &changes.elsewhere.folders {
+        plan_elsewhere(tree, &look, &mut plan);
     }
     for path in &changes.changed {
         let thing = Thing::Path(path.clone());
@@ -377,7 +398,8 @@ fn key(path: &Path) -> PathBuf {
 /// The files that this receipt could be about, in any spelling. There are many hundred thousand
 /// others.
 fn that_matter<'a>(changes: &Changes, now: &'a Snapshot) -> BTreeMap<PathBuf, (&'a Path, Entry)> {
-    let roots = changes.added.iter().map(|tree| &tree.root);
+    let trees = changes.added.iter().chain(&changes.elsewhere.folders);
+    let roots = trees.map(|tree| &tree.root);
     let roots = roots.chain(&changes.changed).chain(&changes.closed);
     let roots: HashSet<PathBuf> = roots.map(|path| key(path)).collect();
     let all = now.files.entries.par_iter().filter_map(|(path, entry)| {
@@ -407,6 +429,29 @@ impl Look<'_> {
         let mut unreadable = self.unreadable.iter();
         unreadable.any(|folder| is_inside(path, folder))
     }
+}
+
+/// Your own work is on the same disks, so nothing goes there that you haven't agreed to by name.
+fn plan_elsewhere(tree: &AddedTree, look: &Look, plan: &mut RemovalPlan) {
+    let root = &tree.root;
+    let mut agreed = look.places.drives.agreed.iter();
+    if agreed.any(|folder| same_path(folder, root)) {
+        return plan_tree(tree, look, plan);
+    }
+    let reason = match look.guard.may_ask(root) {
+        Err(refusal) => KeepReason::Refused(refusal),
+        Ok(()) if look.is_unreadable(root) => KeepReason::Unreadable,
+        Ok(()) if look.now.contains_key(&key(root)) => KeepReason::Elsewhere { declined: false },
+        Ok(()) => return,
+    };
+    let start = key(root);
+    let here = look.now.range(start.clone()..);
+    let here = here.take_while(|(k, _)| k.starts_with(&start));
+    plan.kept.push(Kept {
+        what: Thing::Path(root.clone()),
+        reason,
+        bytes: here.map(|(_, (_, entry))| entry.size).sum(),
+    });
 }
 
 fn plan_tree(tree: &AddedTree, look: &Look, plan: &mut RemovalPlan) {

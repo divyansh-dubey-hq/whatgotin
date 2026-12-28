@@ -1,4 +1,5 @@
 //! Which places are watched, and what may never be removed.
+use crate::drives::{Drives, HERE};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -63,6 +64,8 @@ pub struct Places {
     pub program_folder: PathBuf,
     /// Where Claude Code keeps its settings.
     pub claude_folder: PathBuf,
+    /// Where else an install can put things.
+    pub drives: Drives,
 }
 
 /// Why something may not be removed.
@@ -113,6 +116,8 @@ impl Places {
                 dirs::desktop_dir(),
                 dirs::download_dir(),
                 dirs::picture_dir(),
+                dirs::audio_dir(),
+                dirs::video_dir(),
             ]
             .into_iter()
             .flatten(),
@@ -126,7 +131,13 @@ impl Places {
 
         let mut settings_files: Vec<_> = HOME_SETTINGS.iter().map(|f| home.join(f)).collect();
         settings_files.extend(system_settings());
+        let mut drives = crate::system::drives();
+        // Someone's home folder can be a whole disk.
+        let is_other = |top: &PathBuf| !roots.iter().any(|root| is_inside(top, root));
+        drives.tops.retain(is_other);
+        drives.look_at.retain(is_other);
         Ok(Places {
+            drives,
             roots,
             never,
             settings_files,
@@ -140,7 +151,8 @@ impl Places {
         })
     }
 
-    /// A throwaway layout: `dir/home` and `dir/programs` are watched, `dir/data` holds receipts.
+    /// A throwaway layout: `dir/home` and `dir/programs` are watched, `dir/data` holds receipts, and
+    /// `dir/drive` is another disk.
     pub fn for_test(dir: &Path) -> Places {
         let home = dir.join("home");
         let data_dir = dir.join("data");
@@ -158,7 +170,13 @@ impl Places {
             data_dir,
             program_folder: program_folder(&home, &home.join("AppData").join("Local")),
             claude_folder: home.join(".claude"),
+            drives: Drives::new(vec![dir.join("drive")], Vec::new(), HERE),
         }
+    }
+
+    /// Whether this isn't in a watched place. We only look there.
+    pub fn is_elsewhere(&self, path: &Path) -> bool {
+        self.root_of(path).is_none()
     }
 
     /// This program, once `setup` has put it in its place.
@@ -202,9 +220,11 @@ impl Places {
         }
     }
 
-    /// Whether `real` is where this path in a watched place says, without any link on the way.
+    /// Whether `real` is where this path in a watched place, or on another disk, says. There can't be
+    /// any link on the way.
     pub fn is_exactly(&self, path: &Path, real: &Path) -> bool {
-        self.root_of(path).is_some_and(|root| {
+        let root = self.root_of(path).or_else(|| self.drives.top_of(path));
+        root.is_some_and(|root| {
             let rest = path.components().skip(root.components().count());
             fs::canonicalize(root)
                 .is_ok_and(|root| same_path(real, &root.join(rest.collect::<PathBuf>())))
@@ -220,11 +240,9 @@ impl Places {
 
     /// Whether removing something here takes admin rights.
     pub fn needs_admin(&self, path: &Path) -> bool {
+        // On other disks, and in new folders at the top of this one, everyone may change things.
         #[cfg(windows)]
-        return self
-            .roots
-            .first()
-            .is_some_and(|home| !is_inside(path, home));
+        return !self.is_elsewhere(path) && !is_inside(path, &self.roots[0]);
         #[cfg(unix)]
         return path.parent().is_some_and(|folder| !is_writable(folder));
     }
@@ -257,15 +275,15 @@ pub struct Guard<'a> {
 
 impl Guard<'_> {
     pub fn check(&self, path: &Path) -> Result<(), Refusal> {
-        let root = check_names(path, &self.places.roots, &self.places.never)?;
-        let below_root = root.components().count();
-        let parts: Vec<_> = path.components().collect();
-        for end in below_root + 1..parts.len() {
-            let folder: PathBuf = parts[..end].iter().collect();
-            if is_link(&folder) {
-                return Err(Refusal::ThroughLink);
-            }
+        if self.places.is_elsewhere(path) {
+            let mut agreed = self.places.drives.agreed.iter();
+            return match agreed.any(|folder| is_inside(path, folder)) {
+                true => self.may_ask(path),
+                false => Err(Refusal::OutsideWatchedPlaces),
+            };
         }
+        let root = check_names(path, &self.places.roots, &self.places.never)?;
+        no_links_below(root, path)?;
         // Windows accepts other spellings of the same path, such as `.ssh.` or `DOCUME~1`.
         // Ask the system what the path really is, then check that too.
         if !is_link(path)
@@ -275,6 +293,51 @@ impl Guard<'_> {
         }
         Ok(())
     }
+
+    /// Whether something that isn't in a watched place may go once you agree to it.
+    pub fn may_ask(&self, path: &Path) -> Result<(), Refusal> {
+        let (places, drives) = (self.places, &self.places.drives);
+        let left_out: Vec<PathBuf> = places
+            .never
+            .iter()
+            .chain(&drives.mounted)
+            .cloned()
+            .collect();
+        let mut main = places.roots.clone();
+        main.extend_from_slice(&drives.tops);
+        if places.root_of(path).is_some() {
+            return Err(match main.iter().any(|root| is_inside(root, path)) {
+                true => Refusal::IsWatchedPlace,
+                false => Refusal::OutsideWatchedPlaces,
+            });
+        }
+        // The other disks are on the first one, except on Windows.
+        let top = drives.top_of(path).ok_or(Refusal::OutsideWatchedPlaces)?;
+        check_names(path, &main, &left_out)?;
+        if drives.is_left_out(path) || drives.holds_left_out(path) {
+            return Err(Refusal::NeverTouch);
+        }
+        no_links_below(top, path)?;
+        // Another spelling of a path could lead to something that is left out.
+        match fs::canonicalize(path) {
+            Ok(real) if !is_link(path) && !places.is_exactly(path, &real) => {
+                Err(Refusal::ThroughLink)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Whether one of the folders between these two is a link.
+fn no_links_below(root: &Path, path: &Path) -> Result<(), Refusal> {
+    let parts: Vec<_> = path.components().collect();
+    for end in root.components().count() + 1..parts.len() {
+        let folder: PathBuf = parts[..end].iter().collect();
+        if is_link(&folder) {
+            return Err(Refusal::ThroughLink);
+        }
+    }
+    Ok(())
 }
 
 /// Returns the watched place that `path` is in.
@@ -392,14 +455,21 @@ fn synced_folders(home: &Path) -> Vec<PathBuf> {
     };
     entries
         .flatten()
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_lowercase();
-            ["onedrive", "dropbox", "google drive", "icloud"]
-                .iter()
-                .any(|s| name.starts_with(s))
-        })
+        .filter(|e| is_synced(&e.file_name().to_string_lossy().to_lowercase()))
         .map(|e| e.path())
         .collect()
+}
+
+/// The name has to be in small letters.
+fn is_synced(name: &str) -> bool {
+    let mut starts = ["onedrive", "dropbox", "google drive", "icloud"].iter();
+    starts.any(|start| name.starts_with(start))
+}
+
+/// Whether a folder with this name, in small letters, holds someone's own things.
+pub fn is_personal(name: &str) -> bool {
+    let mut names = PERSONAL.iter();
+    is_synced(name) || names.any(|personal| personal.eq_ignore_ascii_case(name))
 }
 
 #[cfg(debug_assertions)]
@@ -543,6 +613,79 @@ mod tests {
             p.may_remove(&dir.path().join("programs")),
             Err(Refusal::IsWatchedPlace)
         );
+    }
+
+    #[test]
+    fn elsewhere_only_a_folder_that_you_agreed_to_may_go() {
+        let (dir, mut p, home) = setup();
+        let drive = dir.path().join("drive");
+        let people = if cfg!(target_os = "linux") {
+            "home"
+        } else {
+            "Users"
+        };
+        for name in ["sdk/bin", "other", "Documents/x", "nas/x", people] {
+            fs::create_dir_all(drive.join(name)).unwrap();
+        }
+        let sdk = drive.join("sdk");
+        assert_eq!(p.may_remove(&sdk), Err(Refusal::OutsideWatchedPlaces));
+        assert_eq!(p.guard().may_ask(&sdk), Ok(()));
+
+        p.drives.mounted = vec![drive.join("nas/x")];
+        p.never.push(drive.join("other/mine"));
+        p.drives.agreed = vec![sdk.clone()];
+        assert_eq!(p.may_remove(&sdk), Ok(()));
+        assert_eq!(p.may_remove(&sdk.join("bin")), Ok(()));
+        let climbs = p.may_remove(&sdk.join("../other"));
+        assert_eq!(climbs, Err(Refusal::OutsideWatchedPlaces));
+        assert_eq!(
+            p.may_remove(&drive.join("other")),
+            Err(Refusal::OutsideWatchedPlaces)
+        );
+
+        // Nobody can agree to these, whatever a receipt says.
+        fs::create_dir_all(drive.join("other/mine")).unwrap();
+        p.drives.agreed = vec![dir.path().to_path_buf()];
+        for (path, refusal) in [
+            (drive.clone(), Refusal::IsWatchedPlace),
+            (drive.join("Documents"), Refusal::NeverTouch),
+            (drive.join("Documents/x"), Refusal::NeverTouch),
+            (drive.join(people), Refusal::NeverTouch),
+            (drive.join(people).join("other"), Refusal::NeverTouch),
+            (drive.join("nas"), Refusal::HoldsProtected),
+            (drive.join("nas/x"), Refusal::NeverTouch),
+            (drive.join("other"), Refusal::HoldsProtected),
+            (drive.join("other/mine"), Refusal::NeverTouch),
+            (dir.path().to_path_buf(), Refusal::OutsideWatchedPlaces),
+            (home.clone(), Refusal::IsWatchedPlace),
+        ] {
+            assert_eq!(p.may_remove(&path), Err(refusal), "{path:?}");
+            assert_eq!(p.guard().may_ask(&path), Err(refusal), "{path:?}");
+        }
+
+        // The rest of a disk can lead back to your own things.
+        link_dir(&home, &drive.join("link"));
+        assert_eq!(
+            p.may_remove(&drive.join("link/.nvm")),
+            Err(Refusal::ThroughLink)
+        );
+        assert_eq!(p.may_remove(&drive.join("link")), Ok(()));
+    }
+
+    #[test]
+    fn knows_where_a_folder_elsewhere_really_is() {
+        let (dir, p, _home) = setup();
+        let sdk = dir.path().join("drive").join("sdk");
+        fs::create_dir_all(sdk.join("bin")).unwrap();
+        let real = |path: &Path| fs::canonicalize(path).unwrap();
+        assert!(p.is_exactly(&sdk, &real(&sdk)));
+        assert!(!p.is_exactly(&sdk, &real(&sdk.join("bin"))));
+        // The same with a real disk. This only asks for its name.
+        let here = Places::for_this_computer().unwrap();
+        let top = &here.drives.tops[0];
+        assert!(here.is_exactly(top, &real(top)));
+        assert_eq!(here.may_remove(top), Err(Refusal::OutsideWatchedPlaces));
+        assert_eq!(here.guard().may_ask(top), Err(Refusal::IsWatchedPlace));
     }
 
     #[test]

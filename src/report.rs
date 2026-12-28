@@ -1,5 +1,6 @@
 //! Turns receipts into text for people.
 use crate::changes::{AddedTree, Changes, Edit, SettingsEdit, split_lines};
+use crate::elsewhere::Elsewhere;
 use crate::library::Tool;
 use crate::places::{APP, is_inside};
 use crate::receipt::Receipt;
@@ -22,6 +23,8 @@ const MOST_IN_SUMMARY: usize = 15;
 const NEXT_LINE: &str = "\n            ";
 const MAY_HAVE_CHANGED: &str =
     "wasn't opened during the install, so something in it may have changed";
+/// Comes after the name of a disk.
+const TOO_SLOW: &str = "would have taken too long to look at";
 
 /// What is before a line of a summary, and the line.
 pub type Row = (&'static str, String);
@@ -54,11 +57,12 @@ pub fn summary(r: &Receipt, home: &Path) -> String {
     }
     text += &problem;
     text += &format!("\n  Saved as \"{name}\".");
-    if others
-        .iter()
-        .any(|(label, _)| !["Unsure", ""].contains(label))
+    let only_shown = ["Unsure", "Elsewhere", ""];
+    if !c.elsewhere.folders.is_empty()
+        || others.iter().any(|(label, _)| !only_shown.contains(label))
     {
         let is_whole = c.changed.is_empty() && c.items_changed.is_empty() && c.ssh.is_empty();
+        let is_whole = is_whole && c.elsewhere.others() == 0 && c.elsewhere.too_slow.is_empty();
         let all = is_whole && c.closed.is_empty() && taken_away(c).is_empty();
         let what = if all { "all of this" } else { "the rest" };
         text += &format!(" To reverse {what}: {APP} remove {name}");
@@ -258,7 +262,8 @@ fn rows(r: &Receipt, home: &Path, cut: Cut) -> Vec<Row> {
             what.push(count(trees.len() - folders, "file"));
         }
         let files = trees.iter().map(|t| t.file_count()).sum();
-        let much = format!("({}, {})", count(files, "file"), size(total_bytes(r)));
+        let bytes = trees.iter().map(|t| t.bytes).sum();
+        let much = format!("({}, {})", count(files, "file"), size(bytes));
         rows.push(("Added", format!("{}  {much}", what.join(", "))));
         if !brief {
             let lines = trees.iter().map(|t| tilde(&t.root, home)).collect();
@@ -317,11 +322,21 @@ fn rows(r: &Receipt, home: &Path, cut: Cut) -> Vec<Row> {
         let lines = running(c, 3).into_iter().enumerate();
         rows.extend(lines.map(|(i, line)| (if i == 0 { "Can run" } else { "" }, line)));
     }
+    let elsewhere = match cut < Cut::Runs {
+        true => elsewhere_lines(&c.elsewhere, home, cut),
+        false => Vec::new(),
+    };
+    for (i, line) in elsewhere.into_iter().enumerate() {
+        rows.push((if i == 0 { "Elsewhere" } else { "" }, line));
+    }
     let mut unsure = Vec::new();
     let others = c.unsure.len() + c.items_unsure.len();
     if others > 0 {
         let changes = count(others, "change");
         unsure.push(format!("{changes}, probably from other programs"));
+    }
+    if cut >= Cut::Runs && !c.elsewhere.is_empty() {
+        unsure.push(in_short(&c.elsewhere));
     }
     if !c.not_checked.is_empty() {
         unsure.push(format!("couldn't check: {}", not_checked(c)));
@@ -345,6 +360,56 @@ fn rows(r: &Receipt, home: &Path, cut: Cut) -> Vec<Row> {
         rows.push((if i == 0 { "Unsure" } else { "" }, line));
     }
     rows
+}
+
+/// What changed outside of the watched places. Names only the new folders, because all else may be your
+/// own work.
+fn elsewhere_lines(all: &Elsewhere, home: &Path, cut: Cut) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut trees: Vec<&AddedTree> = all.folders.iter().collect();
+    trees.sort_by_key(|t| (std::cmp::Reverse(t.bytes), &t.root));
+    let files = trees.iter().map(|t| t.file_count()).sum();
+    if let [tree] = trees[..] {
+        let (root, files) = (tilde(&tree.root, home), count(files, "file"));
+        lines.push(format!("1 new folder  {root}  ({files})"));
+    } else if !trees.is_empty() {
+        let bytes = trees.iter().map(|t| t.bytes).sum();
+        let much = format!("({}, {})", count(files, "file"), size(bytes));
+        lines.push(format!("{}  {much}", count(trees.len(), "new folder")));
+        if cut < Cut::Closed {
+            let names = trees.iter().map(|t| tilde(&t.root, home)).collect();
+            lines.extend(shorten(names, 3));
+        }
+    }
+    if all.others() > 0 {
+        let changes = count(all.others(), "other change");
+        let them = if all.others() == 1 { "it" } else { "those" };
+        lines.push(format!(
+            "{changes}, maybe your own work. A removal leaves {them} alone"
+        ));
+    }
+    if !all.too_slow.is_empty() {
+        let disks: Vec<_> = all.too_slow.iter().map(|top| tilde(top, home)).collect();
+        lines.push(format!("{} {TOO_SLOW}", disks.join(", ")));
+    }
+    match cut < Cut::Closed || lines.is_empty() {
+        true => lines,
+        false => vec![lines.join(". Also ")],
+    }
+}
+
+fn in_short(all: &Elsewhere) -> String {
+    let mut parts = Vec::new();
+    if !all.folders.is_empty() {
+        parts.push(count(all.folders.len(), "new folder"));
+    }
+    if all.others() > 0 {
+        parts.push(count(all.others(), "other change"));
+    }
+    if parts.is_empty() {
+        return format!("{} {TOO_SLOW}", count(all.too_slow.len(), "disk"));
+    }
+    format!("{} elsewhere", parts.join(" and "))
 }
 
 /// When this can run without anyone starting it, and what to call it.
@@ -519,12 +584,29 @@ pub fn full(r: &Receipt, home: &Path) -> String {
         "System settings changed",
         changed.map(|c| with_value(&c.item, &c.before)).collect(),
     );
+    let elsewhere = c.elsewhere.folders.iter().flat_map(|t| &t.entries);
+    section("New folders elsewhere", elsewhere.map(entry).collect());
+    let others = [
+        ("new    ", &c.elsewhere.added),
+        ("changed", &c.elsewhere.changed),
+        ("deleted", &c.elsewhere.deleted),
+    ];
+    let marked = |(what, list): (&str, &Vec<PathBuf>)| -> Vec<String> {
+        let line = |path: &PathBuf| format!("{what}  {}", tilde(path, home));
+        list.iter().map(line).collect()
+    };
+    section(
+        "Also changed elsewhere, maybe by you",
+        others.into_iter().flat_map(marked).collect(),
+    );
     let mut unsure: Vec<String> = paths(&c.unsure);
     unsure.extend(c.items_unsure.iter().map(item_line));
     section("Unsure, probably from other programs", unsure);
     let kinds = c.not_checked.iter().map(|k| format!("{}s", kind_name(*k)));
     let mut hidden: Vec<String> = kinds.collect();
     hidden.extend(closed_lines(c, home));
+    let slow = c.elsewhere.too_slow.iter();
+    hidden.extend(slow.map(|top| format!("{}   {TOO_SLOW}", tilde(top, home))));
     section("Couldn't be checked", hidden);
     text
 }
@@ -541,10 +623,18 @@ pub fn lines_of(edit: &SettingsEdit) -> Vec<String> {
 }
 
 /// A receipt to paste into an issue or a chat. It leaves out who you are, as far as that is in the
-/// path of your home folder.
+/// path of your home folder, and the names of files that may be your own work.
 pub fn markdown(r: &Receipt, home: &Path) -> String {
-    let r = without_passwords(r);
+    let mut r = without_passwords(r);
     let brief = rows_within(&r, home, MOST_IN_SUMMARY);
+    let elsewhere = &mut r.changes.elsewhere;
+    for list in [
+        &mut elsewhere.added,
+        &mut elsewhere.changed,
+        &mut elsewhere.deleted,
+    ] {
+        list.clear();
+    }
     let mut brief = table(&ssh_rows(&r.changes.ssh, home, MOST_IN_SUMMARY)) + &table(&brief);
     if brief.is_empty() {
         brief += "  No changes found.\n";
@@ -671,11 +761,16 @@ pub fn preview(plan: &RemovalPlan, home: &Path, everything: bool) -> String {
 }
 
 fn not_touched(plan: &RemovalPlan) -> String {
-    if plan.unsure == 0 {
-        return String::new();
+    let mut text = String::new();
+    if plan.unsure > 0 {
+        let changes = count(plan.unsure, "other change");
+        text += &format!("\nNot touched: {changes}, probably from other programs.\n");
     }
-    let changes = count(plan.unsure, "other change");
-    format!("\nNot touched: {changes}, probably from other programs.\n")
+    if plan.elsewhere > 0 {
+        let changes = count(plan.elsewhere, "change");
+        text += &format!("\nNot touched: {changes} elsewhere, maybe your own work.\n");
+    }
+    text
 }
 
 /// Your own things that the install replaced and that are gone since then.
@@ -882,6 +977,11 @@ fn kept_lines(kept: &[Kept], home: &Path) -> Vec<String> {
             KeepReason::MayHaveChanged => MAY_HAVE_CHANGED.into(),
             KeepReason::HoldsAdminKeys => "holds the keys that let administrators sign in".into(),
             KeepReason::LinkTo(target) => format!("a link to {}", tilde(target, home)),
+            KeepReason::Elsewhere { declined: false } => {
+                "isn't in one of the usual places, so there is a question of its own about it"
+                    .into()
+            }
+            KeepReason::Elsewhere { declined: true } => "you wanted to keep it".into(),
             KeepReason::MayBeYours => match what {
                 Thing::Lines(..) => "you may have written these lines yourself:",
                 Thing::PathEntry(..) => "leads to a folder that stays",
@@ -980,9 +1080,10 @@ pub fn outcome(
         return text + &format!("\nTo try the rest again: {APP} remove {name}\n");
     }
     let lost = taken_away(&r.changes);
+    let too_slow = &r.changes.elsewhere.too_slow;
     if plan.from_library {
         text += &format!("Removed what the library knows about \"{name}\".\n{kept}");
-    } else if kept.is_empty() && lost.is_empty() && r.complete {
+    } else if kept.is_empty() && lost.is_empty() && r.complete && too_slow.is_empty() {
         text += &format!("Completely removed \"{name}\".\n");
     } else {
         text += &format!("Removed \"{name}\".\n{kept}");
@@ -993,6 +1094,10 @@ pub fn outcome(
     }
     if !r.complete {
         text += "\nThe install was interrupted while recording, so there may be more left.\n";
+    }
+    for top in too_slow {
+        let top = tilde(top, home);
+        text += &format!("\n{top} {TOO_SLOW}, so there may be something left on it.\n");
     }
     text += &not_touched(plan);
     if outcome
@@ -1144,7 +1249,9 @@ pub fn list(receipts: &[Receipt], now_ms: i64) -> String {
 }
 
 pub fn total_bytes(r: &Receipt) -> u64 {
-    r.changes.added.iter().map(|t| t.bytes).sum()
+    let elsewhere = &r.changes.elsewhere.folders;
+    let trees = r.changes.added.iter().chain(elsewhere);
+    trees.map(|t| t.bytes).sum()
 }
 
 /// Shortens the home folder to `~`.
@@ -1394,6 +1501,81 @@ mod tests {
         assert!(full(&r, &home()).contains("Service38, Service39\n"));
     }
 
+    /// Your own work is on the same disks, so there is no telling who made the other changes.
+    fn with_elsewhere(folders: &[&str], others: usize) -> Receipt {
+        let mut r = receipt("demo", Changes::default());
+        let folders = folders.iter().map(|name| tree(name, 2)).collect();
+        let private = |n| home().with_file_name(format!("my-diary-{n}"));
+        r.changes.elsewhere = Elsewhere {
+            folders,
+            added: (0..others).map(private).collect(),
+            ..Elsewhere::default()
+        };
+        r
+    }
+
+    #[test]
+    fn it_shows_separately_what_changed_elsewhere() {
+        let mut r = with_elsewhere(&["sdk"], 0);
+        let s = summary(&r, &home());
+        let line = "  Elsewhere 1 new folder  ~/sdk  (2 files)\n";
+        assert!(
+            s.contains(line) && s.contains("To reverse all of this"),
+            "{s}"
+        );
+
+        r = with_elsewhere(&["sdk", "one", "two", "three"], 1);
+        let s = summary(&r, &home());
+        assert!(s.contains("  Elsewhere 4 new folders  (8 files, "), "{s}");
+        assert!(s.contains("and 2 more\n"), "{s}");
+        let others = "1 other change, maybe your own work. A removal leaves it alone\n";
+        assert!(
+            s.contains(others) && s.contains("To reverse the rest"),
+            "{s}"
+        );
+        assert!(!s.contains("my-diary"), "{s}");
+
+        r.changes.elsewhere.changed = vec![home().with_file_name("letter")];
+        r.changes.elsewhere.deleted = vec![home().with_file_name("list")];
+        r.changes.elsewhere.too_slow = vec![home().with_file_name("archive")];
+        let all = full(&r, &home());
+        for part in [
+            "\nNew folders elsewhere\n  ",
+            "\nAlso changed elsewhere, maybe by you\n  new      ",
+            "\n  changed  ",
+            "\n  deleted  ",
+            "archive   would have taken too long to look at\n",
+        ] {
+            assert!(all.contains(part), "{part:?}: {all}");
+        }
+        assert!(
+            all.contains("my-diary-0") && all.contains("letter"),
+            "{all}"
+        );
+        let s = summary(&r, &home());
+        assert!(s.contains("archive would have taken too long"), "{s}");
+    }
+
+    #[test]
+    fn there_is_nothing_to_reverse_if_only_your_own_work_changed() {
+        let s = summary(&with_elsewhere(&[], 3), &home());
+        assert!(s.contains("  Elsewhere 3 other changes, maybe"), "{s}");
+        assert!(
+            !s.contains("To reverse") && !s.contains("No changes"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn a_shared_receipt_does_not_name_your_own_files() {
+        let text = markdown(&with_elsewhere(&["sdk"], 3), &home());
+        assert!(
+            text.contains("sdk") && text.contains("3 other changes"),
+            "{text}"
+        );
+        assert!(!text.contains("my-diary"), "{text}");
+    }
+
     #[test]
     fn a_receipt_can_be_pasted_into_an_issue() {
         let mut r = nvm_receipt();
@@ -1486,6 +1668,12 @@ mod tests {
             not_checked: vec![ItemKind::Service, ItemKind::ScheduledTask],
             closed: vec![home().join("closed"); 5],
             ssh: ssh::Changes::default(),
+            elsewhere: Elsewhere {
+                folders: (0..5).map(|n| tree(&format!("sdk{n}"), n + 1)).collect(),
+                added: vec![home(); 9],
+                too_slow: vec![home()],
+                ..Elsewhere::default()
+            },
         };
         let mut r = receipt("big", changes);
         r.exit_code = Some(3);
@@ -1498,6 +1686,10 @@ mod tests {
         assert!(s.contains("1 service, 1 registry key"), "{s}");
         assert!(s.contains("1 can run by itself"), "{s}");
         assert!(s.contains("Unsure    57 changes"), "{s}");
+        assert!(
+            s.contains("5 new folders and 9 other changes elsewhere"),
+            "{s}"
+        );
         let gone = "Deleted   20 items, 2 PATH entries, 1 system setting that you had";
         assert!(s.contains(gone), "{s}");
         assert!(

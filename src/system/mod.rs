@@ -17,11 +17,11 @@ mod windows;
 
 pub use fake::{FakePackage, FakeSystem};
 #[cfg(target_os = "linux")]
-pub use linux::RealSystem;
+pub use linux::{RealSystem, drives};
 #[cfg(target_os = "macos")]
-pub use macos::RealSystem;
+pub use macos::{RealSystem, drives};
 #[cfg(windows)]
-pub use windows::{RealSystem, program_folders};
+pub use windows::{RealSystem, drives, number_of_disk, program_folders};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Scope {
