@@ -70,3 +70,14 @@ How places are written:
 
 A tool never lists folders that others use too, such as `~/.local/bin`, only its own files in there. It
 also has no services, scheduled tasks or registry keys. Those are for the tool's own uninstaller.
+
+## Measure what an uninstaller leaves behind
+
+[`leftovers/tools.toml`](leftovers/tools.toml) has the way in which the makers of a tool say to uninstall it. The job
+`leftovers` does that on a throwaway machine, and writes down what is still there. It only starts by hand.
+
+1. Compare `command` with the page of the tool, and put today's date into `checked`. Without one, the tool is
+   left out.
+2. Start the job, and put the files from its result into the folder `leftovers`.
+3. Run `python .github/leftovers.py`. It makes the table in `leftovers/README.md`. Never write a number in there
+   by hand.

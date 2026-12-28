@@ -12,6 +12,9 @@ whatgotin run --name bun "curl -fsSL https://bun.com/install | bash"
 whatgotin remove bun
 ```
 
+With Claude Code, it can do that [by itself](#automatic-receipts-in-claude-code): whatever the agent installs
+on your computer gets a receipt, and you don't have to think of it.
+
 It works on Windows, macOS and Linux, and just as well for commands from a tutorial or a colleague. It can
 also remove [well-known tools](#tools-you-already-had) that were there before it.
 
@@ -164,6 +167,50 @@ These will stay:
   ~/.greet/my-notes.txt  (5 B)  appeared after the install
 ```
 
+## Automatic receipts in Claude Code
+
+An agent runs many commands, and you don't put anything in front of them. So let it happen by itself:
+
+```sh
+whatgotin auto on
+```
+
+From then on, Claude Code starts `whatgotin` before and after each command. Nearly all of them go by without
+notice. If one installs something on your computer, such as `npm install -g`, `brew install`, `winget install`
+or `curl ... | sh`, or puts a program into a folder like `~/.local/bin`, you get a receipt:
+
+```text
+whatgotin has recorded this install:
+  Added     1 folder    ~/.bun  (3 files)
+  Changed   ~/.zshrc   +7 lines
+
+  Saved as "bun". To reverse all of this: whatgotin remove bun
+```
+
+- **It never changes a command, never stops one, and never answers a question about permissions for you.**
+- `whatgotin auto on` shows what it will add to `~/.claude/settings.json`, and asks first. `whatgotin auto off`
+  takes exactly that out again, and `whatgotin auto` tells you whether it's on.
+- Claude only hears the name of the receipt, which comes from its own command. It doesn't get names of files
+  or anything else that an installer could choose, because there could be instructions for it in there.
+- Installs into your project, such as `npm install` without `-g`, aren't recorded. Git is better at that.
+- An install that you interrupt is saved as "incomplete". One that you refuse leaves no receipt, unless
+  something else changed on your computer before your next message. Claude Code doesn't say which it was.
+- If two installs run at the same time, they share a receipt. If the other one is in another session, you are
+  told that the receipt has to wait for it.
+- For an install, it looks at your computer twice. On a laptop with 650,000 files that takes about 3 seconds
+  each time, and longer for the first one after a restart. For any other command, all of it together takes
+  about 0.04 seconds.
+
+It goes by what the command says. So it misses an install that is hidden in something else, such as a script of
+your project or `make setup`. Use `run` for those, or put `start` and `stop` around them.
+
+**Other agents** can use `whatgotin run` too. Put a line like this into the file with their instructions, such as
+`AGENTS.md`:
+
+```text
+To install something on this computer, always use: whatgotin run --name <tool> "<install command>"
+```
+
 ## Commands
 
 The saved record of an install is called a receipt.
@@ -173,13 +220,19 @@ The saved record of an install is called a receipt.
 - **`whatgotin run <command>`** runs an install and saves a receipt of what it changed.
   Put quotes around a command that contains `|` or `&&`:
   `whatgotin run "curl -fsSL https://example.com/install.sh | sh"`
+- **`whatgotin start`** and **`whatgotin stop`** record everything in between, if more than one command
+  belongs together. `start` can have a `--name`.
+- **`whatgotin auto on`** records what [Claude Code installs](#automatic-receipts-in-claude-code), and
+  `whatgotin auto off` ends that.
 - **`whatgotin finish`** saves the receipt of an install that was cut off, for example by a restart.
   With `--discard` it throws the unfinished record away instead, and removes nothing.
 - **`whatgotin list`** lists your receipts. With `--library` it lists the tools that it can remove without
   one.
 - **`whatgotin show <name>`** shows what an install added and changed.
-  With `--full` it lists every file.
-- **`whatgotin owns <path>`** says which install a file or folder came from.
+  With `--full` it lists every file. With `--markdown` you can paste it into an issue or a chat: it says `~`
+  instead of your home folder, so your user name isn't in there.
+- **`whatgotin owns <path>`** says which install a file or folder came from. For a shell profile, such as
+  `whatgotin owns ~/.zshrc`, it also shows the lines that each install wrote.
 - **`whatgotin remove <name>`** reverses an install. It shows what will happen and asks first.
   With `--yes` or `-y` it doesn't ask, and still keeps anything that may be yours.
 - **`whatgotin forget <name>`** deletes the record and backups of an install that you have removed.
@@ -229,8 +282,15 @@ files are in [`library`](library), made by installing each tool on a throwaway m
 | | Folders | System |
 | --- | --- | --- |
 | Windows | your home folder, `ProgramData`, `Program Files`, `Program Files (x86)` | PATH and other environment variables, services, scheduled tasks, startup entries, installed programs, registry keys of programs |
-| macOS | your home folder, `/Library`, `/Applications`, `/usr/local`, `/opt`, `/etc` | startup items (launch agents and daemons), Homebrew packages |
-| Linux | your home folder, `/usr/local`, `/opt`, `/etc` | systemd services, packages from apt, rpm and pacman |
+| macOS | your home folder, `/Library`, `/Applications`, `/usr/local`, `/opt`, `/etc` | startup items (launch agents and daemons), jobs of cron, Homebrew packages |
+| Linux | your home folder, `/usr/local`, `/opt`, `/etc` | systemd services, jobs of cron, packages from apt, rpm and pacman |
+
+If something can run without you starting it, the receipt says so, and when:
+
+```text
+  Can run   when you sign in: Ollama
+            in the background: DemoService
+```
 
 It notes the name, size and date of each file, not what is in it. Shell profiles and a few other
 small settings files, such as `.gitconfig` and `.npmrc`, are an exception. If an install changes one
@@ -327,6 +387,8 @@ It also never removes:
 - It can't look into folders that only an administrator may open. It can tell that something was added to
   such a folder or taken out of it, but not what, and not if something changed further down.
 - What a program creates later, outside its own folders, isn't in the receipt.
+- Lines that an install adds to the settings of Claude Code or of another agent are only shown as a changed
+  file. `remove` can't take those out.
 
 Smaller known problems:
 
@@ -339,6 +401,10 @@ Smaller known problems:
   the link.
 - A power cut during an install can leave an empty record, which `finish` can't use.
 - With a quoted command in PowerShell, `run` can return 1 instead of the installer's real exit code.
+- If Claude Code is stopped in the middle of an install, that recording stays open for up to two hours, and
+  what is installed next goes into the same receipt. `finish` ends it.
+- If you delete the program by hand while automatic receipts are on, Claude Code complains that it can't start
+  it. Use `auto off` first, or `remove whatgotin`, which does that for you.
 - With `sudo` on macOS, files may land in the administrator's trash instead of yours. This hasn't been
   tested.
 
