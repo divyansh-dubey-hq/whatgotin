@@ -166,6 +166,11 @@ fn read(file: &Path, home: &Path) -> Option<String> {
 fn open(word: &str, by_shell: bool, around: &Around) -> Option<(String, Language)> {
     let file = resolve(word, around)?;
     let text = read(&file, &around.home)?;
+    commands_in(&file, text, by_shell)
+}
+
+/// The commands in the text of this file. Nothing if it isn't a script that we know.
+pub fn commands_in(file: &Path, text: String, by_shell: bool) -> Option<(String, Language)> {
     let ending = file.extension().unwrap_or_default().to_string_lossy();
     let start = text.lines().next().unwrap_or_default();
     let is_by = |program: &str| start.starts_with("#!") && start.contains(program);

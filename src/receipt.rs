@@ -178,10 +178,29 @@ impl Store {
         Ok(!receipt.is_err_and(|e| e.kind() == ErrorKind::NotFound))
     }
 
+    /// The receipt of an install that brought something with this name.
+    fn with_a_part_called(&self, name: &str) -> Option<String> {
+        let is_it = |path: &Path| {
+            let part = path.file_name().unwrap_or_default().to_string_lossy();
+            part.trim_start_matches('.').eq_ignore_ascii_case(name)
+        };
+        let has_it = |other: &String| {
+            let receipt = self.load(other);
+            receipt.is_ok_and(|r| r.changes.added.iter().any(|tree| is_it(&tree.root)))
+        };
+        self.names().ok()?.into_iter().find(has_it)
+    }
+
     pub fn load(&self, name: &str) -> anyhow::Result<Receipt> {
         self.refuse_links_of(name)?;
         let text = match fs::read(self.folder(name).join("receipt.json")) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
+                if let Some(other) = self.with_a_part_called(name) {
+                    bail!(
+                        "there is no receipt called \"{name}\". It is in the receipt \"{other}\", so \
+                         use that name instead"
+                    );
+                }
                 bail!(
                     "there is no receipt called \"{name}\", and {APP} only knows installs that it has \
                      recorded. See them all with: {APP} list"

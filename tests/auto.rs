@@ -219,6 +219,50 @@ fn an_install_inside_a_script_gets_a_receipt_too() {
     assert_eq!(saved["commands"], json!(["make deps"]));
 }
 
+/// The real line of an agent. The script wasn't there yet when we looked, and the receipt was called
+/// `install`. So nobody could find it by the name of the tool.
+#[test]
+fn a_script_that_the_line_itself_writes_gives_the_receipt_its_name() {
+    let pc = Pc::new();
+    pc.write("home/AppData/Roaming/npm/node_modules/npm/x", "old");
+    let line = "if (Test-Path D:\\x\\setup.ps1) { Get-Content D:\\x\\setup.ps1 } else { \
+        Set-Content -Path D:\\x\\setup.ps1 -Value 'npm install -g cowsay' -Encoding ascii; \
+        & D:\\x\\setup.ps1; npm ls -g cowsay }";
+    let event = |name: &str| {
+        let mut event = command(name, "t1", line);
+        event["tool_name"] = json!("PowerShell");
+        event
+    };
+    assert_eq!(tell(&pc, &event("PreToolUse")), None);
+    pc.write("home/AppData/Roaming/npm/node_modules/cowsay/x", "1");
+    pc.write(
+        "home/AppData/Roaming/npm/cowsay.cmd",
+        "node_modules/cowsay/x",
+    );
+    assert!(tell(&pc, &event("PostToolUse")).is_some());
+    assert_eq!(receipt(&pc, "cowsay")["commands"], json!([line]));
+}
+
+/// People remember the tool, and not what its receipt is called.
+#[test]
+fn a_tool_is_found_in_a_receipt_with_another_name() {
+    let pc = Pc::new();
+    let line = "./install.sh now";
+    before(&pc, "t1", line);
+    pc.write("home/.demo/bin/demo", "x");
+    after(&pc, "t1", line).unwrap();
+    receipt(&pc, "install");
+    for what in ["remove", "show"] {
+        let asked = pc.tool(&[what, "demo"]);
+        assert_eq!(asked.code, 1);
+        let answer = "It is in the receipt \"install\", so use that name instead";
+        assert!(asked.err.contains(answer), "{}", asked.err);
+    }
+    let asked = pc.tool(&["remove", "nothing-like-that"]);
+    assert!(asked.err.contains("See them all with"), "{}", asked.err);
+    assert!(!asked.err.contains("It is in"), "{}", asked.err);
+}
+
 /// Claude can start it, but the answer has to be yours.
 #[test]
 fn a_removal_without_anyone_to_answer_says_what_to_do() {

@@ -18,7 +18,8 @@
 - On macOS and Linux, jobs of cron are recorded and removed too.
 - Skills, commands and helpers for agents, such as in `~/.claude/skills`, are named one by one.
 - **An install inside a script is noticed too**: in shell, PowerShell and batch files, a `Makefile` or `justfile`,
-  `package.json`, and Python or JavaScript files that start other commands.
+  `package.json`, and Python or JavaScript files that start other commands. Also if the agent writes the script and
+  runs it with the same command, or if the install is inside an `if`, a `try` or a loop.
 - Packages for a Node, Python or Ruby from fnm, mise, asdf, Volta, nvm-windows, pyenv, rbenv or conda, and those of
   pnpm, Yarn and Bun, count as part of the install. So do extensions of VS Code and similar editors, and PowerShell
   modules.
@@ -29,6 +30,7 @@
 - If something is new and nothing ties it to the install, an automatic recording says so. It used to say nothing.
 - Receipts and removals count the packages of an `npm install`, like npm does. What stays in npm's download cache has
   a line of its own, and no longer looks like a part of the install that was left behind.
+- If you ask for a tool and its receipt has another name, you are told which one it is.
 - `remove` says so if there is nobody to answer its question, such as when an agent runs it.
 - **Removed: the library of well-known tools**, and with it `list --library`. `remove` only reverses installs that
   `whatgotin` has recorded.

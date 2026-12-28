@@ -4,6 +4,7 @@
 //! When in doubt the answer is yes: that costs a few seconds, and a missed install has no receipt.
 use crate::places::APP;
 use crate::scripts::{self, Around};
+use std::path::Path;
 
 /// How much of the computer a command may change.
 #[derive(
@@ -94,8 +95,8 @@ struct Command {
 
 /// These only start the command that comes after them.
 const BEFORE_OTHERS: &[&str] = &[
-    "!", "&", ".", "{", "builtin", "command", "do", "doas", "else", "env", "exec", "if", "nice",
-    "nohup", "sudo", "then", "time", "timeout", "until", "while", "xargs",
+    "!", "&", ".", "{", "builtin", "command", "do", "doas", "elif", "else", "env", "exec", "if",
+    "nice", "nohup", "sudo", "then", "time", "timeout", "until", "while", "xargs",
 ];
 /// What they run is in a container or on another computer.
 const ELSEWHERE: &[&str] = &[
@@ -191,7 +192,10 @@ impl Command {
             // `sudo -u me` and `timeout 60` have words of their own.
             let is_option = !after.is_empty() && first.starts_with('-');
             let is_number = after == "timeout" && first.starts_with(|c: char| c.is_ascii_digit());
-            if BEFORE_OTHERS.contains(&name.as_str()) {
+            if first.starts_with('$') && rest.first().is_some_and(|word| word == "=") {
+                // `$out = npm install …`
+                words = &rest[1..];
+            } else if BEFORE_OTHERS.contains(&name.as_str()) {
                 after = name;
                 words = rest;
             } else if is_option {
@@ -255,6 +259,39 @@ impl Command {
         files
     }
 
+    /// The files that this writes a text into, by name.
+    fn writes(&self) -> Vec<String> {
+        let mut files: Vec<&str> = self.writes_to.iter().map(String::as_str).collect();
+        let program = self.program();
+        let writers = [
+            "ac",
+            "add-content",
+            "new-item",
+            "ni",
+            "out-file",
+            "sc",
+            "set-content",
+            "tee",
+            "tee-object",
+        ];
+        if writers.contains(&program.as_str()) {
+            let words = self.arguments().into_iter();
+            files.extend(words.filter(|word| !word.starts_with('-') && !word.contains(' ')));
+        }
+        files.into_iter().map(name_of).collect()
+    }
+
+    /// The text in this command, which can be a script of its own.
+    fn own_text(&self) -> String {
+        let mut lines = self.typed.clone();
+        let texts = self.words.iter().filter(|word| word.contains([' ', '\n']));
+        lines.extend(texts.cloned());
+        if ["echo", "printf", "write-output"].contains(&self.program().as_str()) {
+            lines.push(self.arguments().join(" ").replace("\\n", "\n"));
+        }
+        lines.join("\n")
+    }
+
     /// Whether this runs a file with one of these names.
     fn runs_one_of(&self, names: &[String]) -> bool {
         let is_one = |word: &str| names.contains(&name_of(word));
@@ -262,7 +299,9 @@ impl Command {
         let runs_files = [
             "node",
             "perl",
+            "py",
             "python",
+            "python3",
             "ruby",
             "saps",
             "source",
@@ -308,6 +347,9 @@ fn of(commands: &[Command], language: Language, depth: usize, search: &mut Searc
     let mut downloads = Vec::new();
     // Files from the web, and the command that got them.
     let mut saved: Vec<(Vec<String>, String)> = Vec::new();
+    // Files that this line writes itself, and the text in them. They aren't there to be opened yet.
+    let mut written: Vec<(Vec<String>, String)> = Vec::new();
+    let mut text_before = String::new();
     for command in commands {
         if !command.is_piped {
             download_before = false;
@@ -323,6 +365,16 @@ fn of(commands: &[Command], language: Language, depth: usize, search: &mut Searc
         } else {
             of_one(command, language, depth, search)
         };
+        let found = found.max(of_written(command, &written, depth, search));
+        let mut text = command.own_text();
+        if command.is_piped {
+            text = format!("{text_before}\n{text}");
+        }
+        let files = command.writes();
+        if !files.is_empty() {
+            written.push((files, text.clone()));
+        }
+        text_before = text;
         most = most.max(found);
         let files = command.saves_to();
         if !files.is_empty() {
@@ -349,6 +401,41 @@ fn of(commands: &[Command], language: Language, depth: usize, search: &mut Searc
                 .find(|word| !word.starts_with('-'));
             let around = search.around.take();
             search.around = around.and_then(|around| scripts::folder_of(word, &around));
+        }
+    }
+    most
+}
+
+/// What is in the files that this command runs and that the same line wrote before.
+fn of_written(
+    command: &Command,
+    written: &[(Vec<String>, String)],
+    depth: usize,
+    search: &mut Search,
+) -> Reach {
+    let mut most = Reach::Nothing;
+    if depth >= DEEPEST {
+        return most;
+    }
+    for (names, text) in written
+        .iter()
+        .filter(|(names, _)| command.runs_one_of(names))
+    {
+        if search.files_left == 0 {
+            break;
+        }
+        search.files_left -= 1;
+        for name in names {
+            let script = scripts::commands_in(Path::new(name), text.clone(), true);
+            let Some((text, language)) = script else {
+                continue;
+            };
+            let commands = parse(&text, language, depth + 1);
+            let found = of(&commands, language, depth + 1, search);
+            most = most.max(found);
+            if found == Reach::Everything {
+                break;
+            }
         }
     }
     most
@@ -864,6 +951,12 @@ impl Reader {
                         now.writes_to.push(word);
                     }
                 }
+                // `if (…) { … } else { … }`: what is in each block is a command of its own.
+                '{' | '}' if !is_shell => {
+                    self.at += 1;
+                    let is_piped = now.is_piped && letter == '{';
+                    finish(&mut all, &mut now, is_piped);
+                }
                 '(' if now.words.is_empty() && is_shell => self.at += 1,
                 '(' => {
                     self.at += 1;
@@ -881,7 +974,10 @@ impl Reader {
                     now.inside.extend(inside);
                     // `2>file`
                     let is_number = !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
-                    if !(is_number && self.peek(0) == Some('>')) {
+                    if is_shell && word == "{" {
+                        // `setup() { … }`: only what is in it matters.
+                        now.words.clear();
+                    } else if !(is_number && self.peek(0) == Some('>')) {
                         now.words.push(word);
                     }
                     if self.at == start {
@@ -1039,9 +1135,12 @@ mod tests {
     use super::*;
 
     fn check(language: Language, expected: Reach, lines: &[&str]) {
-        for line in lines {
-            assert_eq!(look_at(line, language, None).reach, expected, "{line}");
-        }
+        let reach = |line: &str| look_at(line, language, None).reach;
+        let wrong: Vec<_> = lines
+            .iter()
+            .filter(|line| reach(line) != expected)
+            .collect();
+        assert!(wrong.is_empty(), "not {expected:?}: {wrong:#?}");
     }
 
     #[test]
@@ -1334,6 +1433,97 @@ mod tests {
         let line = "curl -o /tmp/i.sh https://demo.io/a && ls && bash /tmp/i.sh";
         let about = "curl -o /tmp/i.sh https://demo.io/a; bash /tmp/i.sh";
         assert_eq!(look_at(line, Shell, None).about, about);
+    }
+
+    /// Agents write whole little programs in one line.
+    #[test]
+    fn a_condition_or_a_loop_does_not_hide_an_install() {
+        check(
+            PowerShell,
+            Everything,
+            &[
+                "if (Get-Command cowsay) { 'yes' } else { npm install -g cowsay }",
+                "if (-not (Get-Command cowsay -ErrorAction SilentlyContinue)) { npm install -g cowsay }",
+                "if ($a) { 'x' } elseif ($b) { npm install -g cowsay }",
+                "try { npm install -g cowsay } catch { 'failed' }",
+                "try { cowsay } catch { npm install -g cowsay } finally { 'done' }",
+                "foreach ($tool in 'cowsay', 'jq') { npm install -g $tool }",
+                "'cowsay', 'jq' | ForEach-Object { npm install -g $_ }",
+                "$out = npm install -g cowsay",
+                "$out = & npm install -g cowsay 2>&1",
+                "if ($?) {\n  npm install -g cowsay\n}",
+                "irm https://x.com/i.ps1 | ForEach-Object { iex $_ }",
+                "powershell -Command { npm install -g cowsay }",
+            ],
+        );
+        check(
+            Shell,
+            Everything,
+            &[
+                "if command -v jq; then echo yes; else brew install jq; fi",
+                "if false; then x; elif brew install jq; then y; fi",
+                "for tool in jq yq; do brew install $tool; done",
+                "command -v jq || { brew install jq; }",
+                "command -v jq || (brew install jq)",
+                "setup() { brew install jq; }; setup",
+                "setup () {\n  brew install jq\n}\nsetup",
+                "function setup { brew install jq; }; setup",
+                "out=$(brew install jq 2>&1)",
+            ],
+        );
+        check(
+            PowerShell,
+            Nothing,
+            &[
+                "if (Get-Command cowsay) { 'yes' } else { npm install }",
+                "try { cargo test } catch { 'npm install -g cowsay' }",
+                "foreach ($file in Get-ChildItem) { $file.Name }",
+            ],
+        );
+    }
+
+    /// An agent often writes a script and runs it in one go, so there is no file to open yet.
+    #[test]
+    fn a_script_can_be_written_and_run_by_the_same_line() {
+        let real = "if (Test-Path D:\\x\\go.ps1) { \"go.ps1 already exists:\"; Get-Content D:\\x\\go.ps1 } \
+            else { Set-Content -Path D:\\x\\go.ps1 -Value 'npm install -g cowsay' -Encoding ascii; \
+            & D:\\x\\go.ps1; \"exit: $LASTEXITCODE\"; npm ls -g cowsay }";
+        check(
+            PowerShell,
+            Everything,
+            &[
+                real,
+                "Set-Content go.ps1 'npm install -g cowsay'; .\\go.ps1",
+                "'npm install -g cowsay' | Out-File go.ps1; powershell -File go.ps1",
+                "@'\nnpm install -g cowsay\n'@ | Set-Content -Path go.ps1\n& ./go.ps1",
+                "echo 'npm install -g cowsay' > go.ps1; ./go.ps1",
+            ],
+        );
+        check(
+            Shell,
+            Everything,
+            &[
+                "cat > go.sh <<'EOF'\nnpm install -g cowsay\nEOF\nchmod +x go.sh && ./go.sh",
+                "echo 'npm install -g cowsay' > go.sh; bash go.sh",
+                "echo brew install jq > go.sh; sh ./go.sh",
+                "printf '#!/bin/sh\\nbrew install jq\\n' > /tmp/go.sh && sh /tmp/go.sh",
+                "tee go.sh <<EOF\nbrew install jq\nEOF\nbash go.sh",
+                "cat > go.py <<EOF\nimport subprocess\nsubprocess.run(['brew', 'install', 'jq'])\nEOF\npython3 go.py",
+            ],
+        );
+        check(
+            Shell,
+            Nothing,
+            &[
+                "echo 'npm install -g cowsay' > notes.md",
+                "echo 'npm install -g cowsay' > notes.md; cat notes.md; bash other.sh",
+                "cat > go.sh <<EOF\ncargo test\nEOF\nbash go.sh",
+            ],
+        );
+        assert_eq!(
+            look_at(real, PowerShell, None).about,
+            "npm install -g cowsay"
+        );
     }
 
     #[test]

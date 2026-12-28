@@ -201,8 +201,8 @@ whatgotin has recorded this install:
   takes about 0.04 seconds.
 
 It goes by what the command says, and by what is in the script that it runs: shell, PowerShell and batch files,
-a `Makefile` or `justfile`, the scripts in `package.json`, and commands in Python and JavaScript files. It only
-reads those. Some things it misses:
+a `Makefile` or `justfile`, the scripts in `package.json`, and commands in Python and JavaScript files. That works
+too if the agent writes the script and runs it in one go. It only reads those. Some things it misses:
 
 - an install in a script that puts its commands together while it runs, or gets them from somewhere else
 - a program that installs something without saying so in its command
