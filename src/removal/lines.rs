@@ -38,22 +38,6 @@ pub fn cut(text: &[u8], edits: &[Edit]) -> (Vec<u8>, Vec<Edit>) {
     (lines.concat(), missing)
 }
 
-/// Whether these lines come right after something like `then`. A shell script with nothing in between
-/// is broken.
-pub fn is_needed(text: &[u8], added: &[u8]) -> bool {
-    const OPEN: [&[u8]; 7] = [b"then", b"do", b"else", b"{", b"(", b"&&", b"||"];
-    let (lines, added) = (split_lines(text), split_lines(added));
-    let ends = (0..lines.len()).filter(|at| at + added.len() <= lines.len());
-    let mut found = ends.filter(|at| stands_at(&lines, *at, &added));
-    found.any(|at| {
-        let mut above = lines[..at].iter().rev().map(|line| line.trim_ascii());
-        let last = above.find(|line| !line.is_empty()).unwrap_or_default();
-        last.ends_with(b"|")
-            || last.ends_with(b"\\")
-            || OPEN.iter().any(|word| last.ends_with(word))
-    })
-}
-
 fn stands_at(lines: &[&[u8]], at: usize, wanted: &[&[u8]]) -> bool {
     wanted
         .iter()

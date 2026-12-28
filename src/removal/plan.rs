@@ -106,10 +106,6 @@ pub enum KeepReason {
     HoldsUnknownKeys,
     /// It couldn't be opened during the install, so there is no telling what is new in it.
     MayHaveChanged,
-    /// Only the library says that this belongs to the tool.
-    MayBeYours,
-    /// A link where the library has a program, but it leads to something else.
-    LinkTo(PathBuf),
     /// It isn't in a watched place, so it needs a yes of its own.
     Elsewhere {
         declined: bool,
@@ -163,8 +159,6 @@ pub struct RemovalPlan {
     pub elsewhere: usize,
     /// What steps change in a settings file, to show it.
     pub edits: Vec<(Step, Vec<Edit>)>,
-    /// Nobody recorded the install, so this can't be complete.
-    pub from_library: bool,
 }
 
 impl RemovalPlan {

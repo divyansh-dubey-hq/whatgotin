@@ -1,12 +1,14 @@
 //! Records an install: look at the computer, run the installer, look again.
 use crate::changes::{Changes, Own, Snapshot, compare, now_ms, take, take_within};
 use crate::changes::{look_at_new_tasks, look_into_keys, look_into_new_keys};
+use crate::extensions;
 use crate::installs::Reach;
 use crate::open;
 use crate::pending::{Open, Pending, Started};
 use crate::places::{APP, Places};
 use crate::receipt::{FORMAT, Receipt, Store, check_name};
 use crate::removal::plan::plan;
+use crate::report;
 use crate::secrets::{HIDDEN, hide, hide_args};
 use crate::snapshot::list_files;
 use crate::system::{AS_ADMIN, ItemKind, System, needs_elevation, system_program};
@@ -161,8 +163,11 @@ pub fn finish(places: &Places, system: &dyn System, store: &Store) -> anyhow::Re
     }
     let (started, before) = pending.load()?;
     if started.open.is_some() {
-        let missing = "nothing changed, so there is no receipt";
-        return open::close(&pending, started, before, places, system, store)?.context(missing);
+        return match open::close(&pending, started, before, places, system, store)? {
+            Kept::Receipt(receipt) => Ok(*receipt),
+            Kept::Nothing => bail!("nothing changed, so there is no receipt"),
+            Kept::Unclear(new) => bail!("{}", report::unclear(&new, &places.roots[0]).trim_end()),
+        };
     }
     let age = crate::report::ago(started.started_ms, now_ms());
     eprintln!(
@@ -223,7 +228,10 @@ pub fn conclude(
     let receipt = save_receipt(
         pending, started, before, after, exit_code, complete, places, store,
     )?;
-    receipt.context("there is no receipt")
+    match receipt {
+        Kept::Receipt(receipt) => Ok(*receipt),
+        _ => bail!("there is no receipt"),
+    }
 }
 
 /// The look after an install.
@@ -242,6 +250,16 @@ pub fn look_again(
     Ok(after)
 }
 
+/// What became of a recording that others begin and end.
+#[derive(Debug, Default)]
+pub enum Kept {
+    Receipt(Box<Receipt>),
+    #[default]
+    Nothing,
+    /// These folders are new, but could be from any program.
+    Unclear(Vec<PathBuf>),
+}
+
 /// Compares the two looks and saves the receipt. Nobody waits for one from a recording that others
 /// begin and end, so that has none if nothing changed.
 #[allow(clippy::too_many_arguments)]
@@ -254,13 +272,13 @@ pub fn save_receipt(
     complete: bool,
     places: &Places,
     store: &Store,
-) -> anyhow::Result<Option<Receipt>> {
+) -> anyhow::Result<Kept> {
     let (commands, about) = (started.commands(), started.about());
     let earlier = match &started.options.add_to {
         Some(name) => Some(store.load(name)?),
         None => None,
     };
-    let own = Own {
+    let mut own = Own {
         names: about
             .iter()
             .flat_map(|command| names_in(command))
@@ -273,10 +291,18 @@ pub fn save_receipt(
             .map(|r| r.changes.own_folders(places))
             .unwrap_or_default(),
     };
+    if about.iter().any(|line| extensions::is_in(line)) {
+        own.folders
+            .extend(extensions::new_ones(&before, &after, places));
+    }
     let changes = compare(&before, &after, &own, places);
     if started.open.is_some() && changes.is_nothing() {
         pending.discard()?;
-        return Ok(None);
+        let unclear = changes.unclear(&after, places);
+        return Ok(match unclear.is_empty() {
+            true => Kept::Nothing,
+            false => Kept::Unclear(unclear),
+        });
     }
 
     // Only files that this receipt hasn't seen before still have their original text.
@@ -337,7 +363,7 @@ pub fn save_receipt(
     };
     store.save(&receipt, &originals)?;
     pending.discard()?;
-    Ok(Some(receipt))
+    Ok(Kept::Receipt(Box::new(receipt)))
 }
 
 /// What a recording would do, without an install and without saving anything of it.
@@ -668,10 +694,12 @@ pub fn known_names(receipt: &Receipt) -> Vec<String> {
 pub fn names_in(command: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for part in command.replace(HIDDEN, "").split(['|', ';', '&']) {
-        let mut words = part
-            .split_whitespace()
+        let words = part.split_whitespace();
+        let words: Vec<&str> = words
             .map(|w| w.trim_matches(['"', '\'', '(', ')']))
-            .peekable();
+            .collect();
+        let words = extensions::without_editor(&words).iter().copied();
+        let mut words = words.peekable();
         while words
             .next_if(|w| RUNNERS.contains(w) || *w == "apt-get")
             .is_some()
@@ -746,6 +774,12 @@ fn name_from(changes: &Changes, commands: &[String], others: &[String]) -> Strin
     {
         // Only a settings file was edited, so that is what this is about.
         return simple_name(&name.to_string_lossy());
+    }
+    let extension = commands.iter().find_map(|line| extensions::name_in(line));
+    if let Some(name) = extension.map(simple_name)
+        && check_name(&name).is_ok()
+    {
+        return name;
     }
     let folders = folder_names(changes);
     let words: Vec<String> = commands.iter().flat_map(|line| names_in(line)).collect();

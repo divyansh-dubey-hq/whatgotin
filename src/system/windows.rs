@@ -1,6 +1,6 @@
 use super::{AS_ADMIN, expand, may_remove_key, needs_elevation, run, split_command};
 use super::{ItemKind, Scope, System, SystemItem, SystemState, UNKNOWN};
-use super::{only_known_keys, system_program, with_entry, without_entry};
+use super::{only_known_keys, store_apps, system_program, with_entry, without_entry};
 use crate::drives::{Drives, WINDOWS};
 use crate::group::Group;
 use crate::held::Folder;
@@ -68,6 +68,7 @@ impl System for RealSystem {
             note(ItemKind::Startup, read_startup(base, items));
             note(ItemKind::RegistryKey, read_keys(base, items));
         }
+        note(ItemKind::InstalledProgram, read_store_apps(items));
         note(ItemKind::ScheduledTask, read_tasks(items));
         Ok(state)
     }
@@ -421,6 +422,13 @@ fn read_programs(base: &str, items: &mut BTreeSet<SystemItem>) -> io::Result<()>
         let value = value.join("\n").trim_end_matches('\n').to_string();
         items.insert(item(ItemKind::InstalledProgram, id, value));
     }
+    Ok(())
+}
+
+fn read_store_apps(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
+    const PACKAGES: &str = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    let shell = system_folder().join(r"WindowsPowerShell\v1.0\powershell.exe");
+    items.extend(store_apps(&subkeys(PACKAGES)?, &shell));
     Ok(())
 }
 

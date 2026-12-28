@@ -3,6 +3,7 @@
 //!
 //! When in doubt the answer is yes: that costs a few seconds, and a missed install has no receipt.
 use crate::places::APP;
+use crate::scripts::{self, Around};
 
 /// How much of the computer a command may change.
 #[derive(
@@ -40,9 +41,15 @@ pub struct Found {
     pub about: String,
 }
 
-pub fn look_at(line: &str, language: Language) -> Found {
+/// `around` helps to open the scripts that the line runs.
+pub fn look_at(line: &str, language: Language, around: Option<&Around>) -> Found {
     let commands = parse(line, language, 0);
-    let mut about = Vec::new();
+    let mut search = Search {
+        about: Vec::new(),
+        around: around.cloned(),
+        files_left: MOST_FILES,
+        in_own_python: false,
+    };
     // It records by itself, and two recordings at a time don't work.
     let records = ["run", "start", "stop", "finish"];
     let is_ours = commands.iter().any(|command| {
@@ -51,16 +58,26 @@ pub fn look_at(line: &str, language: Language) -> Found {
     });
     let reach = match is_ours {
         true => Reach::Nothing,
-        false => of(&commands, language, 0, &mut about),
+        false => of(&commands, language, 0, &mut search),
     };
     Found {
         reach,
-        about: about.join("; "),
+        about: search.about.join("; "),
     }
 }
 
 /// Nobody nests commands deeper than this. It keeps a strange line from taking all our memory.
 const DEEPEST: usize = 8;
+/// How many scripts are opened for one line.
+const MOST_FILES: usize = 20;
+
+struct Search {
+    about: Vec<String>,
+    around: Option<Around>,
+    files_left: usize,
+    /// From here on, `pip` installs into the project.
+    in_own_python: bool,
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Command {
@@ -285,13 +302,12 @@ fn name_of(word: &str) -> String {
     ending.map_or(name.clone(), str::to_string)
 }
 
-fn of(commands: &[Command], language: Language, depth: usize, about: &mut Vec<String>) -> Reach {
+fn of(commands: &[Command], language: Language, depth: usize, search: &mut Search) -> Reach {
     let mut most = Reach::Nothing;
     let mut download_before = false;
     let mut downloads = Vec::new();
     // Files from the web, and the command that got them.
     let mut saved: Vec<(Vec<String>, String)> = Vec::new();
-    let mut in_own_python = false;
     for command in commands {
         if !command.is_piped {
             download_before = false;
@@ -299,14 +315,13 @@ fn of(commands: &[Command], language: Language, depth: usize, about: &mut Vec<St
         }
         let from_web = saved.iter().find(|(names, _)| command.runs_one_of(names));
         let found = if download_before && runs_its_input(command) {
-            about.append(&mut downloads);
+            search.about.append(&mut downloads);
             Reach::Everything
         } else if let Some((_, download)) = from_web {
-            about.extend([download.clone(), command.text()]);
+            search.about.extend([download.clone(), command.text()]);
             Reach::Everything
         } else {
-            let in_own_python = in_own_python || is_of_project(command);
-            of_one(command, language, in_own_python, depth, about)
+            of_one(command, language, depth, search)
         };
         most = most.max(found);
         let files = command.saves_to();
@@ -317,7 +332,24 @@ fn of(commands: &[Command], language: Language, depth: usize, about: &mut Vec<St
             download_before = true;
             downloads.push(command.text());
         }
-        in_own_python |= command.words.iter().any(|word| is_activate(word));
+        search.in_own_python |= command.words.iter().any(|word| is_activate(word));
+        if [
+            "cd",
+            "chdir",
+            "push-location",
+            "pushd",
+            "set-location",
+            "sl",
+        ]
+        .contains(&command.program().as_str())
+        {
+            let word = command
+                .arguments()
+                .into_iter()
+                .find(|word| !word.starts_with('-'));
+            let around = search.around.take();
+            search.around = around.and_then(|around| scripts::folder_of(word, &around));
+        }
     }
     most
 }
@@ -346,38 +378,56 @@ fn runs_its_input(command: &Command) -> bool {
     }
 }
 
-fn of_one(
-    command: &Command,
-    language: Language,
-    in_own_python: bool,
-    depth: usize,
-    about: &mut Vec<String>,
-) -> Reach {
-    let program = command.program();
-    if ELSEWHERE.contains(&program.as_str()) {
-        return Reach::Nothing;
-    }
-    let arguments = command.arguments();
+fn of_one(command: &Command, language: Language, depth: usize, search: &mut Search) -> Reach {
     let only_asks = ["--help", "--version", "--dry-run", "--whatif"];
-    if arguments
-        .iter()
-        .any(|word| only_asks.contains(&word.to_lowercase().as_str()))
-    {
+    let asks = |word: &&str| only_asks.contains(&word.to_lowercase().as_str());
+    if ELSEWHERE.contains(&command.program().as_str()) || command.arguments().iter().any(asks) {
         return Reach::Nothing;
     }
+    let itself = of_itself(command, language, depth, search);
+    itself.max(of_its_scripts(command, depth, search))
+}
+
+/// What is in the files that this command runs.
+fn of_its_scripts(command: &Command, depth: usize, search: &mut Search) -> Reach {
+    let mut most = Reach::Nothing;
+    let Some(around) = search.around.clone() else {
+        return most;
+    };
+    if depth >= DEEPEST || search.files_left == 0 {
+        return most;
+    }
+    let texts = scripts::run_by(&command.program(), command.real(), &around);
+    if !texts.is_empty() {
+        search.files_left -= 1;
+    }
+    let in_own_python = search.in_own_python;
+    for (text, language) in texts {
+        let commands = parse(&text, language, depth + 1);
+        most = most.max(of(&commands, language, depth + 1, search));
+        // It ran in a shell of its own.
+        search.around = Some(around.clone());
+        search.in_own_python = in_own_python;
+    }
+    most
+}
+
+fn of_itself(command: &Command, language: Language, depth: usize, search: &mut Search) -> Reach {
+    let program = command.program();
+    let arguments = command.arguments();
     let mut most = Reach::Nothing;
     if depth < DEEPEST {
         let lines = command.inside.iter();
         for line in lines {
             let inner = parse(line, language, depth + 1);
-            most = most.max(of(&inner, language, depth + 1, about));
+            most = most.max(of(&inner, language, depth + 1, search));
         }
     }
     let runs_text = SHELLS.contains(&program.as_str()) || is_expression(&program);
     if runs_text {
         if command.is_download(language, depth) {
-            about.push(command.text());
-            about.extend(command.inside.iter().cloned());
+            search.about.push(command.text());
+            search.about.extend(command.inside.iter().cloned());
             return Reach::Everything;
         }
         if depth < DEEPEST {
@@ -395,20 +445,28 @@ fn of_one(
             let texts: Vec<String> = match start.filter(|_| is_windows) {
                 Some(at) => vec![arguments[at + 1..].join(" ")],
                 None => {
-                    let texts = arguments.iter().filter(|word| word.contains(' '));
-                    texts.map(|word| word.to_string()).collect()
+                    let is_command = |at: usize| {
+                        let before = at.checked_sub(1).map_or("", |before| arguments[before]);
+                        before.starts_with('-')
+                            && !before.starts_with("--")
+                            && before.ends_with('c')
+                    };
+                    let texts = arguments.iter().enumerate();
+                    let texts = texts.filter(|(at, word)| word.contains(' ') || is_command(*at));
+                    texts.map(|(_, word)| word.to_string()).collect()
                 }
             };
             for text in texts.iter().chain(&command.typed) {
                 let commands = parse(text, inner, depth + 1);
-                most = most.max(of(&commands, inner, depth + 1, about));
+                most = most.max(of(&commands, inner, depth + 1, search));
             }
         }
         if arguments.iter().any(|word| is_installer(word)) {
-            about.push(command.text());
+            search.about.push(command.text());
             return Reach::Everything;
         }
     }
+    let in_own_python = search.in_own_python || is_of_project(command);
     let is_program = command
         .real()
         .first()
@@ -417,7 +475,7 @@ fn of_one(
         || installs(&program, &arguments, in_own_python)
         || puts_in_place(&program, &arguments, command)
     {
-        about.push(command.text());
+        search.about.push(command.text());
         return Reach::Everything;
     }
     if sets(&program, &arguments, command) {
@@ -479,19 +537,42 @@ fn installs(program: &str, arguments: &[&str], in_own_python: bool) -> bool {
     let second = plain.get(1).copied().unwrap_or_default();
     let has = |words: &[&str]| arguments.iter().any(|word| words.contains(word));
     let is_global = has(&["-g", "--global", "--location=global"]);
+    let runs_a_package = match program {
+        "npm" => ["exec", "x"].contains(&first),
+        "pnpm" | "yarn" => ["dlx", "exec"].contains(&first),
+        "bun" => first == "x",
+        _ => false,
+    };
+    if runs_a_package {
+        let at = arguments.iter().position(|word| *word == first);
+        return installs(
+            "npx",
+            &arguments[at.map_or(0, |at| at + 1)..],
+            in_own_python,
+        );
+    }
     match program {
         "npm" | "pnpm" | "bun" => {
             is_global && ["add", "ci", "i", "in", "install", "link", "update"].contains(&first)
                 || program == "npm" && first == "link" && !second.is_empty()
         }
         "yarn" => first == "global" && second == "add",
-        "npx" | "bunx" => plain.iter().skip(1).any(|word| *word == "install"),
+        "npx" | "bunx" => {
+            plain.iter().skip(1).any(|word| *word == "install")
+                || first.split('@').next() == Some("skills") && second == "add"
+        }
         "deno" => first == "install" && (is_global || second.contains(':')),
         "corepack" => ["enable", "prepare", "install"].contains(&first),
         "python" | "python3" | "py" => {
             let mut words = arguments.iter().skip_while(|word| **word != "-m").skip(1);
-            let is_pip = words.next() == Some(&"pip") && words.next() == Some(&"install");
-            is_pip && !in_own_python || first.ends_with("setup.py") && second == "install"
+            let (module, verb) = (words.next().copied(), words.next().copied());
+            verb == Some("install")
+                && match module {
+                    Some("pip") => !in_own_python,
+                    Some("pipx" | "playwright") => true,
+                    _ => false,
+                }
+                || first.ends_with("setup.py") && second == "install"
         }
         "pip" | "pip3" | "pipx" | "gem" | "volta" | "fnm" | "nvm" | "pyenv" | "rbenv"
         | "nodenv" | "goenv" | "asdf" | "sdk" | "port" | "snap" | "flatpak" | "scoop" | "choco"
@@ -561,7 +642,10 @@ fn installs(program: &str, arguments: &[&str], in_own_python: bool) -> bool {
         "code" | "code-insiders" | "codium" | "cursor" | "windsurf" => {
             has(&["--install-extension"])
         }
-        "claude" => first == "plugin" && second == "install",
+        "claude" => {
+            first == "plugin"
+                && (["i", "install"].contains(&second) || second == "marketplace" && has(&["add"]))
+        }
         "ollama" => ["pull", "run"].contains(&first),
         "playwright" => first == "install",
         "make" | "gmake" | "ninja" => plain.iter().any(|word| word.starts_with("install")),
@@ -956,7 +1040,7 @@ mod tests {
 
     fn check(language: Language, expected: Reach, lines: &[&str]) {
         for line in lines {
-            assert_eq!(look_at(line, language).reach, expected, "{line}");
+            assert_eq!(look_at(line, language, None).reach, expected, "{line}");
         }
     }
 
@@ -1011,6 +1095,15 @@ mod tests {
                 "bun add -g x",
                 "npx playwright install chromium",
                 "npx -y playwright@latest install --with-deps",
+                "python -m playwright install chromium",
+                "npx skills add vercel-labs/agent-skills",
+                "npx -y skills@latest add x/y -g",
+                "bunx skills add x/y",
+                "pnpm dlx playwright install",
+                "yarn dlx skills add x/y",
+                "npm exec playwright install",
+                "claude plugin marketplace add x/y",
+                "claude plugin i x@y",
                 "pip install requests",
                 "pip3 install --user black",
                 "python3 -m pip install -U black",
@@ -1073,6 +1166,9 @@ mod tests {
                 "npm ci && npm test",
                 "npm install lodash",
                 "npm run install:all",
+                "npx shadcn add button",
+                "npx tsc --init",
+                "claude plugin marketplace list",
                 "yarn add x",
                 "bun install",
                 "uv add requests && uv sync",
@@ -1237,7 +1333,7 @@ mod tests {
         );
         let line = "curl -o /tmp/i.sh https://demo.io/a && ls && bash /tmp/i.sh";
         let about = "curl -o /tmp/i.sh https://demo.io/a; bash /tmp/i.sh";
-        assert_eq!(look_at(line, Shell).about, about);
+        assert_eq!(look_at(line, Shell, None).about, about);
     }
 
     #[test]
@@ -1308,7 +1404,7 @@ mod tests {
             ("bash -c 'echo hi; brew install jq'", "brew install jq"),
             ("echo x >> ~/.zshrc", ""),
         ] {
-            assert_eq!(look_at(line, Shell).about, about, "{line}");
+            assert_eq!(look_at(line, Shell, None).about, about, "{line}");
         }
     }
 
@@ -1342,7 +1438,7 @@ mod tests {
         ] {
             for language in [Shell, PowerShell] {
                 let start: String = line.chars().take(20).collect();
-                assert_eq!(look_at(line, language).reach, Nothing, "{start}");
+                assert_eq!(look_at(line, language, None).reach, Nothing, "{start}");
             }
         }
     }

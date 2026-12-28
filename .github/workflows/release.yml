@@ -61,9 +61,6 @@ jobs:
         run: |
           program="target/$TARGET/release/whatgotin"
           "$program" --version
-          "$program" list --library | tee library.txt
-          # It must never go out without its library.
-          grep -q bun library.txt
           # It has to put itself in its place, and take itself away again.
           "$program" setup --yes
           case "$RUNNER_OS" in

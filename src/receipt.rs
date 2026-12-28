@@ -182,7 +182,10 @@ impl Store {
         self.refuse_links_of(name)?;
         let text = match fs::read(self.folder(name).join("receipt.json")) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                bail!("there is no receipt called \"{name}\". See them all with: {APP} list")
+                bail!(
+                    "there is no receipt called \"{name}\", and {APP} only knows installs that it has \
+                     recorded. See them all with: {APP} list"
+                )
             }
             other => other.with_context(|| format!("can't open the receipt \"{name}\""))?,
         };

@@ -178,7 +178,12 @@ fn nothing_changes_without_a_yes() {
         let before = everything(&pc);
         let said = set_it_up(&pc, typed);
         assert_eq!(said.code, 1, "{}", said.out);
-        assert!(said.err.ends_with("Nothing was changed.\n"), "{}", said.err);
+        let why = match typed {
+            // An agent runs this, and nobody can answer.
+            "" => "nothing was changed, because nobody is here",
+            _ => "Nothing was changed.\n",
+        };
+        assert!(said.err.contains(why), "{}", said.err);
         assert_eq!(everything(&pc), before);
         assert!(!pc.path("data").exists());
     }

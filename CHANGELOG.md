@@ -4,8 +4,8 @@
 
 ## 0.2.0
 
-- **Automatic receipts in Claude Code.** After `whatgotin auto on`, whatever it installs on your computer gets a
-  receipt by itself. It never changes or stops a command. `whatgotin auto off` ends it.
+- **Automatic receipts in Claude Code.** After `whatgotin auto on`, an install that it runs gets a receipt by
+  itself. It never changes or stops a command. `whatgotin auto off` ends it.
 - `start` and `stop` record everything in between, for installs with more than one command.
 - It looks at every built-in drive now, so it also finds `D:\Android` or `/srv/app`. What changed there is listed
   as "Elsewhere". Only completely new folders can be removed, and `remove` asks about each one.
@@ -17,6 +17,19 @@
 - `owns ~/.zshrc` shows the lines that each install wrote there.
 - On macOS and Linux, jobs of cron are recorded and removed too.
 - Skills, commands and helpers for agents, such as in `~/.claude/skills`, are named one by one.
+- **An install inside a script is noticed too**: in shell, PowerShell and batch files, a `Makefile` or `justfile`,
+  `package.json`, and Python or JavaScript files that start other commands.
+- Packages for a Node, Python or Ruby from fnm, mise, asdf, Volta, nvm-windows, pyenv, rbenv or conda, and those of
+  pnpm, Yarn and Bun, count as part of the install. So do extensions of VS Code and similar editors, and PowerShell
+  modules.
+- On Windows, apps from the Microsoft Store are recorded, and removed with Windows' own command.
+- If a browser is what you install, its folder is a part of the install.
+- A new folder right in your home folder needs a clue now, such as its name or a new PATH entry. It could be your own
+  work.
+- If something is new and nothing ties it to the install, an automatic recording says so. It used to say nothing.
+- `remove` says so if there is nobody to answer its question, such as when an agent runs it.
+- **Removed: the library of well-known tools**, and with it `list --library`. `remove` only reverses installs that
+  `whatgotin` has recorded.
 - A command that is typed wrong now ends with the exit code 1 instead of 2. For Claude Code, 2 would mean that a
   command may not run.
 

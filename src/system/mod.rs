@@ -92,6 +92,15 @@ pub struct SystemState {
     pub unread: BTreeSet<ItemKind>,
 }
 
+impl SystemState {
+    /// Whether this look would have found the item, had it been there. Older versions didn't look at
+    /// apps from the Microsoft Store, and each Windows has some.
+    pub fn looked_for(&self, item: &SystemItem) -> bool {
+        let is_store_app = |item: &SystemItem| item.id.starts_with(STORE);
+        !is_store_app(item) || self.items.iter().any(is_store_app)
+    }
+}
+
 /// Another program needs this package, so the package manager refused to remove it.
 #[derive(Debug)]
 pub struct StillNeeded(pub String);
@@ -341,6 +350,10 @@ pub fn may_remove_item(item: &SystemItem) -> bool {
         "tmp",
     ];
     match item.kind {
+        ItemKind::InstalledProgram if item.id.starts_with(STORE) => {
+            // Those of Windows itself, such as its search.
+            !item.id.to_lowercase().ends_with("_cw5n1h2txyewy")
+        }
         ItemKind::RegistryKey | ItemKind::InstalledProgram => may_remove_key(&item.id),
         ItemKind::EnvVar(_) => !NEEDED.contains(&item.id.to_lowercase().as_str()),
         ItemKind::Service => may_remove_service(item),
@@ -355,6 +368,39 @@ pub fn may_remove_item(item: &SystemItem) -> bool {
             }
         },
     }
+}
+
+/// What the id of an app from the Microsoft Store starts with. The rest is its name without the version,
+/// so an update isn't a new app.
+pub const STORE: &str = "store:";
+
+/// The apps from the Microsoft Store, by the names of their packages, such as
+/// `Demo.App_1.2.0.0_x64__cv1g1gvanyjgm`. `shell` is Windows' own PowerShell.
+#[allow(dead_code)]
+fn store_apps(names: &[String], shell: &Path) -> BTreeSet<SystemItem> {
+    // Any program of yours can add a name to that list, and it ends up in a command.
+    let is_plain = |text: &str| {
+        let is_fine = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+        !text.is_empty() && text.chars().all(is_fine)
+    };
+    let app = |package: &String| {
+        let parts: Vec<&str> = package.split('_').collect();
+        let [name, _, _, _, publisher] = parts[..] else {
+            return None;
+        };
+        let family = format!("{name}_{publisher}");
+        let command = format!(
+            "\"{}\" -NoProfile -NonInteractive -Command \"Get-AppxPackage -Name '{name}' | \
+             Where-Object PackageFamilyName -eq '{family}' | Remove-AppxPackage\"",
+            shell.display()
+        );
+        (is_plain(name) && is_plain(publisher)).then(|| SystemItem {
+            kind: ItemKind::InstalledProgram,
+            id: format!("{STORE}{family}"),
+            value: format!("{name}\n{command}"),
+        })
+    };
+    names.iter().filter_map(app).collect()
 }
 
 /// Splits an uninstall command into the program and the rest. Windows programs often register
@@ -609,6 +655,47 @@ mod tests {
             id: id.into(),
             value: "Demo App\nC:\\Demo\\uninstall.exe /now".into(),
         }
+    }
+
+    #[test]
+    fn lists_each_store_app_once() {
+        let shell = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        let names = [
+            "5319275A.WhatsAppDesktop_2.2541.3.0_neutral_split.scale-125_cv1g1gvanyjgm",
+            "5319275A.WhatsAppDesktop_2.2649.103.0_x64__cv1g1gvanyjgm",
+            "Microsoft.Paint_1_x64__8wekyb3d8bbwe",
+            // Any program can write a name here, and it goes into a command.
+            "Bad'; calc_1_x64__cv1g1gvanyjgm",
+            "Bad_1_x64__$(calc)",
+            "Bad",
+        ];
+        let names = names.map(str::to_string);
+        let apps = store_apps(&names, shell);
+        let ids: Vec<&str> = apps.iter().map(|app| app.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "store:5319275A.WhatsAppDesktop_cv1g1gvanyjgm",
+                "store:Microsoft.Paint_8wekyb3d8bbwe",
+            ]
+        );
+        let app = apps.first().unwrap();
+        assert_eq!(app.program_name(), "5319275A.WhatsAppDesktop");
+        let command = app.uninstall_command().unwrap();
+        let (program, rest) = split_command(&command);
+        assert_eq!(Path::new(&program), shell);
+        assert!(rest.contains("Remove-AppxPackage"), "{rest}");
+        assert!(
+            rest.contains("'5319275A.WhatsAppDesktop_cv1g1gvanyjgm'"),
+            "{rest}"
+        );
+        assert!(may_remove_item(app));
+        // A part of Windows itself.
+        let shell_app = SystemItem {
+            id: "store:Microsoft.Windows.Search_cw5n1h2txyewy".into(),
+            ..app.clone()
+        };
+        assert!(!may_remove_item(&shell_app));
     }
 
     #[test]

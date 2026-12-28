@@ -1,6 +1,9 @@
 //! Compares two snapshots and separates the install's work from everything else.
-use crate::belongs::{Clues, belongs, browser_folders, class_name, is_shared, own_folders};
-use crate::elsewhere::{Elsewhere, Found};
+use crate::belongs::{
+    Clues, belongs, browser_folders, class_name, could_be_a_program, folders_with_a_clue,
+    is_shared, own_folders,
+};
+use crate::elsewhere::{self, Elsewhere, Found};
 use crate::held;
 use crate::installs::Reach;
 use crate::listing::Listing;
@@ -239,8 +242,6 @@ pub fn look_into_new_keys(before: &Snapshot, after: &mut Snapshot, system: &dyn 
 
 pub fn compare(before: &Snapshot, after: &Snapshot, own: &Own, places: &Places) -> Changes {
     let mut changes = Changes::default();
-    let elsewhere = compare_files(before, after, own, places, &mut changes);
-    changes.closed = closed(before, after, places);
     let paths: BTreeSet<_> = before
         .settings
         .keys()
@@ -254,7 +255,10 @@ pub fn compare(before: &Snapshot, after: &Snapshot, own: &Own, places: &Places) 
             None => {}
         }
     }
-    changes.elsewhere = Elsewhere::new(elsewhere, before, after, own, &changes.settings, places);
+    let clues = elsewhere::Clues::new(before, after, &changes.settings);
+    let elsewhere = compare_files(before, after, own, &clues, places, &mut changes);
+    changes.closed = closed(before, after, places);
+    changes.elsewhere = Elsewhere::new(elsewhere, before, after, own, &clues, places);
     compare_system(before, after, own, places, &mut changes);
     changes.ssh = ssh::compare(&before.ssh, &after.ssh);
     changes
@@ -296,6 +300,7 @@ fn compare_files(
     before: &Snapshot,
     after: &Snapshot,
     own: &Own,
+    clues: &elsewhere::Clues,
     places: &Places,
     out: &mut Changes,
 ) -> Found {
@@ -360,6 +365,15 @@ fn compare_files(
     let had: HashSet<_> = had.collect();
     let is_mine = |(path, entry): &(PathBuf, Entry)| {
         !had.is_empty() && id(path, entry).is_some_and(|id| had.contains(&id))
+    };
+    let new = trees.iter().flat_map(|(_, entries)| entries);
+    let folders = new.filter(|(_, entry)| entry.kind == Kind::Dir);
+    let folders = folders.map(|(path, _)| path);
+    let leads_into = |folder: &Path| clues.lead_into(folder);
+    let clear = folders_with_a_clue(folders, leads_into, &clues.programs(), own, places);
+    let own = &Own {
+        names: own.names.clone(),
+        folders: [&own.folders[..], &clear].concat(),
     };
     for (root, entries) in trees {
         if !places.is_elsewhere(&root) {
@@ -537,6 +551,18 @@ pub fn copies(path: &[(Scope, String)], entry: &(Scope, String)) -> usize {
 }
 
 impl Changes {
+    /// New folders that nobody can put down to the install, but that look like one.
+    pub fn unclear(&self, after: &Snapshot, places: &Places) -> Vec<PathBuf> {
+        let files = &after.files.entries;
+        let is_folder = |path: &&PathBuf| files.get(path).is_some_and(|e| e.kind == Kind::Dir);
+        let could_be = |path: &&PathBuf| {
+            let mut inside = files.below(path).iter();
+            inside.any(|(path, entry)| entry.kind != Kind::Dir && could_be_a_program(path, places))
+        };
+        let folders = self.unsure.iter().filter(is_folder);
+        folders.filter(could_be).cloned().collect()
+    }
+
     /// Whether nothing of this can be put down to the install.
     pub fn is_nothing(&self) -> bool {
         let Changes {
@@ -910,7 +936,8 @@ fn compare_system(
             .collect()
     };
     let (old, new) = (values(before), values(after));
-    let added = only_in(after, &old, &skip);
+    let mut added = only_in(after, &old, &skip);
+    added.retain(|item| before.looked_for(item));
     let mut removed = only_in(before, &new, &skip);
     let trees = out.added.iter().chain(&out.elsewhere.folders);
     let clues = Clues::new(own, trees, &added, places);
@@ -1103,6 +1130,109 @@ mod tests {
         let changes = pc.changes(&before, &[]);
         assert!(!changes.settings[0].existed());
         assert!(changes.added.is_empty() && changes.unsure.is_empty());
+    }
+
+    /// Without a clue, a new folder of yours would go to the trash with the install.
+    #[test]
+    fn a_new_folder_in_your_home_folder_needs_a_clue() {
+        let pc = Pc::new();
+        let before = pc.take();
+        pc.write("home/holiday/photo.jpg", "mine");
+        pc.write("home/sdk-tools/bin/x", "1");
+        pc.write("home/runner/x", "1");
+        pc.write(
+            "home/.bashrc",
+            &format!("export RUNNER={}\n", pc.path("home/runner").display()),
+        );
+        let entry = pc.path("home/sdk-tools/bin").display().to_string();
+        let state = SystemState {
+            path: vec![(Scope::User, entry)],
+            ..SystemState::default()
+        };
+        pc.system.write(&state).unwrap();
+        let changes = pc.changes(&before, &["demo"]);
+        let roots: Vec<_> = changes.added.iter().map(|tree| tree.root.clone()).collect();
+        assert_eq!(roots, [pc.path("home/runner"), pc.path("home/sdk-tools")]);
+        assert_eq!(changes.unsure, [pc.path("home/holiday")]);
+    }
+
+    /// Windows brings new ones by itself too, and what a Store app comes with has other names.
+    #[test]
+    fn a_store_app_needs_the_name_of_the_install() {
+        let pc = Pc::new();
+        let [app, helper, other] = [
+            "5319275A.WhatsAppDesktop_cv1g1gvanyjgm",
+            "Microsoft.VCLibs.140.00_8wekyb3d8bbwe",
+            "Other_8wekyb3d8bbwe",
+        ];
+        let folder = |name: &str| pc.path(&format!("home/AppData/Local/Packages/{name}"));
+        let item = |family: &str| SystemItem {
+            kind: ItemKind::InstalledProgram,
+            id: format!("store:{family}"),
+            value: format!("{family}\nuninstall {family}"),
+        };
+        let with = |families: &[&str]| SystemState {
+            items: families.iter().map(|family| item(family)).collect(),
+            ..SystemState::default()
+        };
+        pc.write("home/AppData/Local/Packages/Other_8wekyb3d8bbwe/x", "old");
+        let from_older_version = pc.take();
+        pc.system.write(&with(&[other])).unwrap();
+        let before = pc.take();
+        for name in [app, helper] {
+            pc.write(&format!("home/AppData/Local/Packages/{name}/x"), "1");
+        }
+        pc.system.write(&with(&[other, app, helper])).unwrap();
+        let changes = pc.changes(&before, &["whatsapp"]);
+        let roots: Vec<_> = changes.added.iter().map(|tree| tree.root.clone()).collect();
+        assert_eq!(roots, [folder(app)]);
+        assert_eq!(changes.unsure, [folder(helper)]);
+        assert_eq!(changes.items_added, [item(app)]);
+        assert_eq!(changes.items_unsure, [item(helper)]);
+
+        // An older version didn't look at those, so nobody knows which of them are new.
+        let changes = pc.changes(&from_older_version, &["whatsapp"]);
+        assert!(changes.items_added.is_empty(), "{:?}", changes.items_added);
+        assert!(
+            changes.items_unsure.is_empty(),
+            "{:?}",
+            changes.items_unsure
+        );
+        assert!(changes.added.is_empty());
+    }
+
+    /// Browsers write all the time, but not if one of them is what gets installed.
+    #[test]
+    fn a_browser_can_be_the_install() {
+        let pc = Pc::new();
+        pc.write("home/AppData/Local/Mozilla/Firefox/x", "old");
+        let before = pc.take();
+        pc.write(
+            "home/AppData/Local/Google/Chrome/Application/chrome.exe",
+            "1",
+        );
+        pc.write("home/AppData/Local/Mozilla/Firefox/cache2", "1");
+        let noise = pc.changes(&before, &["demo"]);
+        assert!(noise.added.is_empty(), "{:?}", noise.added);
+        let folder = pc.path("home/AppData/Local/Google/Chrome/Application");
+        let program = SystemItem {
+            kind: ItemKind::InstalledProgram,
+            id: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Google Chrome".into(),
+            value: format!("Google Chrome\n\n{}", folder.display()),
+        };
+        let state = SystemState {
+            items: [program].into(),
+            ..SystemState::default()
+        };
+        pc.system.write(&state).unwrap();
+        let changes = pc.changes(&before, &["chromesetup"]);
+        let roots: Vec<_> = changes.added.iter().map(|tree| tree.root.clone()).collect();
+        assert_eq!(roots, [pc.path("home/AppData/Local/Google")]);
+        assert_eq!(changes.items_added.len(), 1);
+        assert_eq!(
+            changes.unsure,
+            [pc.path("home/AppData/Local/Mozilla/Firefox/cache2")]
+        );
     }
 
     #[test]

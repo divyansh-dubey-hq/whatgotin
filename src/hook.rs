@@ -3,8 +3,10 @@
 use crate::installs::{Language, Reach, look_at};
 use crate::open::{self, Install, News, Told};
 use crate::places::{APP, Places};
-use crate::receipt::{Receipt, Store};
+use crate::receipt::Store;
 use crate::report;
+use crate::run::Kept;
+use crate::scripts::Around;
 use crate::secrets::without_passwords;
 use crate::system::System;
 use serde::Deserialize;
@@ -55,11 +57,11 @@ pub fn claude(
     let told = open::tell(&news(&event)?, places, &*system(), store);
     match told {
         Ok(Told::Nothing) => None,
+        Ok(Told::Over(kept)) => about(&kept, &event.hook_event_name, places),
         Ok(Told::Waits) => Some(json!({ "systemMessage": format!(
             "{APP}: this install shares a receipt with one in another session, and that one isn't \
              done yet. If that session is gone, save the receipt with: {APP} finish"
         ) })),
-        Ok(Told::Saved(receipt)) => Some(about(&receipt, &event.hook_event_name, places)),
         Err(error) => Some(json!({ "systemMessage": format!(
             "{APP}: the receipt couldn't be saved: {}\nTry it again with: {APP} finish",
             report::error(&error)
@@ -79,7 +81,11 @@ fn before(
         _ => return None,
     };
     let line = event.tool_input["command"].as_str()?;
-    let found = look_at(line, language);
+    let around = event.cwd.as_ref().map(|folder| Around {
+        folder: folder.clone(),
+        home: places.roots[0].clone(),
+    });
+    let found = look_at(line, language, around.as_ref());
     if found.reach == Reach::Nothing {
         return None;
     }
@@ -95,7 +101,7 @@ fn before(
     };
     match open::begin(install, places, &*system(), store) {
         // An earlier one that nobody has ended yet.
-        Ok(receipt) => Some(about(&receipt?, "", places)),
+        Ok(kept) => about(&kept, "", places),
         Err(error) => Some(json!({ "systemMessage": format!(
             "{APP}: this install isn't being recorded: {}",
             report::error(&error)
@@ -161,7 +167,15 @@ fn news(event: &Event) -> Option<News> {
 /// What you see, and what Claude gets to know. An installer chooses the names of its files, and could
 /// write something for Claude into them. So Claude only gets our own words and the receipt's name,
 /// which has no spaces.
-fn about(receipt: &Receipt, event: &str, places: &Places) -> Value {
+fn about(kept: &Kept, event: &str, places: &Places) -> Option<Value> {
+    let receipt = match kept {
+        Kept::Receipt(receipt) => receipt,
+        Kept::Nothing => return None,
+        Kept::Unclear(new) => {
+            let text = report::unclear(new, &places.roots[0]);
+            return Some(json!({ "systemMessage": format!("{APP}: {}", text.trim_end()) }));
+        }
+    };
     let shown = report::summary(&without_passwords(receipt), &places.roots[0]);
     let mut answer =
         json!({ "systemMessage": format!("{APP} has recorded this install:\n{shown}") });
@@ -173,11 +187,12 @@ fn about(receipt: &Receipt, event: &str, places: &Places) -> Value {
             "additionalContext": format!(
                 "The user has turned on automatic receipts of installs ({APP}). What this command \
                  changed on the computer is recorded in the receipt \"{name}\". `{APP} show {name}` \
-                 lists it. `{APP} remove {name}` reverses it, and asks the user first."
+                 lists it. `{APP} remove {name}` reverses it. The user has to run that in a terminal \
+                 of their own, because it shows what will go and asks them."
             ),
         });
     }
-    answer
+    Some(answer)
 }
 
 fn skip(cwd: Option<&Path>, places: &Places) -> Vec<PathBuf> {

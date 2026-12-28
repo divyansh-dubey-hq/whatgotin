@@ -5,47 +5,142 @@
 # A tool is only measured with a date in `checked`: on that day, someone compared `command` with `page`.
 # Without `command`, Windows' own entry for the tool is used, as in its list of installed programs.
 # `by_hand` is what the page tells people to do themselves.
+#
+# `install` has to work without questions, and `use` starts the tool once, so that its caches appear.
+# `before` takes away a copy that GitHub's machines already have. `program` has the files and folders with
+# nothing in them but the tool: all else that is left counts as "maybe yours". `not_its_own` is from another
+# program.
 
 [bun.linux]
 page = "https://bun.com/docs/installation"
 command = 'rm -rf ~/.bun'
+install = 'curl -fsSL https://bun.com/install | bash'
+use = ['~/.bun/bin/bun --version']
+program = ["{home}/.bun"]
 
 [bun.macos]
 page = "https://bun.com/docs/installation"
 command = 'rm -rf ~/.bun'
+install = 'curl -fsSL https://bun.com/install | bash'
+use = ['~/.bun/bin/bun --version']
+program = ["{home}/.bun"]
 
 [miniconda.windows]
 page = "https://www.anaconda.com/docs/getting-started/miniconda/uninstall"
+# GitHub's machines have it already, in another folder.
+before = '''
+Start-Process C:\Miniconda\Uninstall-Miniconda3.exe -Wait -ArgumentList '/S', '_?=C:\Miniconda'
+Remove-Item -Recurse -Force C:\Miniconda -ErrorAction SilentlyContinue'''
+install = '''
+$ProgressPreference = 'SilentlyContinue'
+$file = "$env:TEMP\miniconda.exe"
+Invoke-WebRequest https://repo.anaconda.com/miniconda/Miniconda3-latest-Windows-x86_64.exe -OutFile $file
+Start-Process $file -Wait -ArgumentList '/InstallationType=JustMe', '/RegisterPython=0', '/S', "/D=$HOME\miniconda3" '''
 
 [node.linux]
 page = "https://github.com/nodesource/distributions"
 command = 'apt-get remove -y nodejs'
+admin = true
+install = 'curl -fsSL https://deb.nodesource.com/setup_lts.x | bash - && apt-get install -y nodejs'
+use = ['npm view npm version']
+program = [
+    "/etc/apt/preferences.d/nodejs",
+    "/etc/apt/preferences.d/nsolid",
+    "/etc/apt/sources.list.d/nodesource.sources",
+]
 
 [node.windows]
 page = "https://nodejs.org/en/download"
+admin = true
+# GitHub's machines have it already.
+before = '''
+$all = Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*
+foreach ($node in $all | Where-Object DisplayName -eq 'Node.js') {
+    Start-Process msiexec -Wait -ArgumentList '/x', $node.PSChildName, '/qn', '/norestart'
+}'''
+install = '''
+$ProgressPreference = 'SilentlyContinue'
+$all = Invoke-RestMethod https://nodejs.org/dist/index.json
+$version = @($all | Where-Object { $_.lts })[0].version
+Invoke-WebRequest "https://nodejs.org/dist/$version/node-$version-x64.msi" -OutFile $env:TEMP\node.msi
+Start-Process msiexec -Wait -ArgumentList '/i', "$env:TEMP\node.msi", '/qn', '/norestart' '''
+use = ['& $env:ProgramFiles\nodejs\npm.cmd view npm version']
+program = [
+    "{program_files}/nodejs",
+    "{program_data}/Microsoft/Windows/Start Menu/Programs/Node.js",
+]
 
 [nvm.linux]
 page = "https://github.com/nvm-sh/nvm#uninstalling--removal"
 command = 'rm -rf ~/.nvm'
 by_hand = "take three lines out of your shell profile"
+install = 'curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.42.0/install.sh | bash'
+use = ['. ~/.nvm/nvm.sh && nvm install --lts']
+program = ["{home}/.nvm"]
+not_its_own = ["{home}/.npm"]
 
 [pyenv.linux]
 page = "https://github.com/pyenv/pyenv#uninstalling-pyenv"
 command = 'rm -rf ~/.pyenv'
 by_hand = "take its lines out of your shell profile"
+install = 'curl -fsSL https://pyenv.run | bash'
+use = ['''printf '%s\n' 'export PYENV_ROOT="$HOME/.pyenv"' '[[ -d $PYENV_ROOT/bin ]] && export PATH="$PYENV_ROOT/bin:$PATH"' 'eval "$(pyenv init - bash)"' >> ~/.bashrc''']
+program = ["{home}/.pyenv"]
 
 [rustup.linux]
 page = "https://rust-lang.org/tools/install/"
 command = '~/.cargo/bin/rustup self uninstall -y'
+install = '''curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y'''
+use = ['~/.cargo/bin/cargo --version']
+program = [
+    "{home}/.rustup",
+    "{home}/.cargo/bin/rustup",
+    "{home}/.cargo/bin/cargo",
+    "{home}/.cargo/bin/rustc",
+    "{home}/.cargo/bin/rustdoc",
+    "{home}/.cargo/bin/cargo-clippy",
+    "{home}/.cargo/bin/clippy-driver",
+    "{home}/.cargo/bin/cargo-miri",
+    "{home}/.cargo/bin/rls",
+    "{home}/.cargo/bin/rust-gdb",
+    "{home}/.cargo/bin/rust-gdbgui",
+    "{home}/.cargo/bin/rust-lldb",
+    "{home}/.cargo/env",
+    "{home}/.cargo/env.fish",
+    "{home}/.cargo/env.nu",
+]
 
 [rustup.windows]
 page = "https://rust-lang.org/tools/install/"
+# GitHub's machines have it already.
+before = 'rustup self uninstall -y'
+install = '''
+$ProgressPreference = 'SilentlyContinue'
+Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile $env:TEMP\rustup-init.exe
+& $env:TEMP\rustup-init.exe -y'''
+use = ['& $HOME\.cargo\bin\cargo.exe --version']
+program = [
+    "{home}/.rustup",
+    "{home}/.cargo/bin/rustup.exe",
+    "{home}/.cargo/bin/cargo.exe",
+    "{home}/.cargo/bin/rustc.exe",
+    "{home}/.cargo/bin/rustdoc.exe",
+    "{home}/.cargo/bin/cargo-clippy.exe",
+    "{home}/.cargo/bin/clippy-driver.exe",
+    "{home}/.cargo/bin/cargo-miri.exe",
+    "{home}/.cargo/bin/rls.exe",
+    "{home}/.cargo/bin/rust-gdb.exe",
+    "{home}/.cargo/bin/rust-lldb.exe",
+]
 
 [uv.linux]
 page = "https://docs.astral.sh/uv/getting-started/installation/#uninstallation"
 command = '''
 uv=~/.local/bin/uv
 $uv cache clean && rm -rf "$($uv python dir)" "$($uv tool dir)" && rm ~/.local/bin/uv ~/.local/bin/uvx'''
+install = 'curl -LsSf https://astral.sh/uv/install.sh | sh'
+use = ['~/.local/bin/uv tool run pycowsay hello']
+program = ["{home}/.local/bin/uv", "{home}/.local/bin/uvx"]
 
 [uv.windows]
 page = "https://docs.astral.sh/uv/getting-started/installation/#uninstallation"
@@ -56,3 +151,10 @@ foreach ($folder in (& $uv python dir), (& $uv tool dir)) {
     if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
 }
 Remove-Item $HOME\.local\bin\uv.exe, $HOME\.local\bin\uvx.exe, $HOME\.local\bin\uvw.exe'''
+install = 'irm https://astral.sh/uv/install.ps1 | iex'
+use = ['& $HOME\.local\bin\uv.exe tool run pycowsay hello']
+program = [
+    "{home}/.local/bin/uv.exe",
+    "{home}/.local/bin/uvw.exe",
+    "{home}/.local/bin/uvx.exe",
+]

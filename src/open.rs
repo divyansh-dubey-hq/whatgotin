@@ -5,8 +5,8 @@ use crate::hook::noise;
 use crate::installs::{Found, Reach};
 use crate::pending::{Installing, Open, Pending, Running, Started, is_ours};
 use crate::places::{APP, Places};
-use crate::receipt::{Receipt, Store};
-use crate::run::{CommandLine, Options, look_again, random_number, save_receipt};
+use crate::receipt::Store;
+use crate::run::{CommandLine, Kept, Options, look_again, random_number, save_receipt};
 use crate::secrets::hide;
 use crate::snapshot::list_files;
 use crate::system::System;
@@ -72,7 +72,8 @@ pub enum Told {
     Nothing,
     /// The last install of this session is done, but one of another session isn't.
     Waits,
-    Saved(Box<Receipt>),
+    /// The recording is over.
+    Over(Kept),
 }
 
 /// How a command begins, without passwords. Long ones are cut by the agent too.
@@ -80,17 +81,17 @@ pub fn beginning(line: &str) -> String {
     hide(&line.chars().take(500).collect::<String>())
 }
 
-/// Looks at the computer, or adds this to a recording that has begun already. Returns the receipt
+/// Looks at the computer, or adds this to a recording that has begun already. Returns what became
 /// of an earlier one, if that had to be closed first.
 pub fn begin(
     install: Install,
     places: &Places,
     system: &dyn System,
     store: &Store,
-) -> anyhow::Result<Option<Receipt>> {
+) -> anyhow::Result<Kept> {
     let pending = Pending::lock_within(PATIENCE, store)?;
     pending.discard_if_saved(store)?;
-    let mut earlier = None;
+    let mut earlier = Kept::Nothing;
     let reach = install.found.reach;
     let command = Installing {
         id: install.id.clone(),
@@ -141,7 +142,7 @@ pub fn begin(
                 pending.save_before(&before)?;
             }
             pending.save_started(&started)?;
-            return Ok(None);
+            return Ok(Kept::Nothing);
         }
     }
     let open = Open {
@@ -201,14 +202,10 @@ pub fn start(
 }
 
 /// Saves what changed since `start`. Nothing, if nothing did.
-pub fn stop(
-    places: &Places,
-    system: &dyn System,
-    store: &Store,
-) -> anyhow::Result<Option<Receipt>> {
+pub fn stop(places: &Places, system: &dyn System, store: &Store) -> anyhow::Result<Kept> {
     let pending = Pending::lock_within(PATIENCE, store)?;
     if let Some(receipt) = pending.discard_if_saved(store)? {
-        return Ok(Some(receipt));
+        return Ok(Kept::Receipt(Box::new(receipt)));
     }
     if !pending.exists() {
         bail!("nothing is being recorded. Begin with: {APP} start");
@@ -278,7 +275,7 @@ pub fn tell(
     let save = || {
         // We could have been stopped the last time, after it was saved.
         if pending.discard_if_saved(store)?.is_some() {
-            return Ok(None);
+            return Ok(Kept::Nothing);
         }
         let (started, before) = pending.load()?;
         close(&pending, started, before, places, system, store)
@@ -288,7 +285,7 @@ pub fn tell(
         // You hear about it once. The next install tries it again, or you do.
         let _ = pending.give_up();
     }
-    Ok(saved?.map_or(Told::Nothing, |receipt| Told::Saved(Box::new(receipt))))
+    Ok(Told::Over(saved?))
 }
 
 impl Open {
@@ -376,7 +373,7 @@ pub fn close(
     places: &Places,
     system: &dyn System,
     store: &Store,
-) -> anyhow::Result<Option<Receipt>> {
+) -> anyhow::Result<Kept> {
     let open = started
         .open
         .as_ref()

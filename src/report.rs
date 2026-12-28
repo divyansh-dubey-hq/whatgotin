@@ -1,7 +1,6 @@
 //! Turns receipts into text for people.
 use crate::changes::{AddedTree, Changes, Edit, SettingsEdit, split_lines};
 use crate::elsewhere::Elsewhere;
-use crate::library::Tool;
 use crate::places::{APP, is_inside};
 use crate::receipt::Receipt;
 use crate::removal::apply::Outcome;
@@ -748,13 +747,9 @@ fn kind_name(kind: ItemKind) -> &'static str {
 
 /// What a removal will do, and what will stay.
 pub fn preview(plan: &RemovalPlan, home: &Path, everything: bool) -> String {
-    // Then there are questions about what will stay.
-    let steps = if plan.from_library && plan.steps.is_empty() {
-        String::new()
-    } else if plan.steps.is_empty() {
-        format!("\nThere is nothing left to remove.\n{}", not_touched(plan))
-    } else {
-        steps(plan, home, everything)
+    let steps = match plan.steps.is_empty() {
+        true => format!("\nThere is nothing left to remove.\n{}", not_touched(plan)),
+        false => steps(plan, home, everything),
     };
     let kept = block("These will stay:", kept_lines(&plan.kept, home));
     steps + &kept + &kept_notes(&plan.kept) + &gone_since(plan, home)
@@ -976,18 +971,11 @@ fn kept_lines(kept: &[Kept], home: &Path) -> Vec<String> {
             }
             KeepReason::MayHaveChanged => MAY_HAVE_CHANGED.into(),
             KeepReason::HoldsAdminKeys => "holds the keys that let administrators sign in".into(),
-            KeepReason::LinkTo(target) => format!("a link to {}", tilde(target, home)),
             KeepReason::Elsewhere { declined: false } => {
                 "isn't in one of the usual places, so there is a question of its own about it"
                     .into()
             }
             KeepReason::Elsewhere { declined: true } => "you wanted to keep it".into(),
-            KeepReason::MayBeYours => match what {
-                Thing::Lines(..) => "you may have written these lines yourself:",
-                Thing::PathEntry(..) => "leads to a folder that stays",
-                _ => "may hold your own data",
-            }
-            .into(),
         };
         lines.push(match what {
             Thing::Ssh(path, new) if new.unread => format!("{name}  {why}, and {}", unread(path)),
@@ -1002,9 +990,7 @@ fn kept_lines(kept: &[Kept], home: &Path) -> Vec<String> {
             lines.push("  New lines in it:".into());
             lines.extend(new_lines(new, "    ", Some(MOST_LINES)));
         }
-        if let (Thing::Lines(path, edits), KeepReason::EditedSince | KeepReason::MayBeYours) =
-            (what, reason)
-        {
+        if let (Thing::Lines(path, edits), KeepReason::EditedSince) = (what, reason) {
             let added = readable(path, &all_text(edits, |e| &e.added));
             lines.extend(added.iter().map(|line| format!("    {line}")));
         }
@@ -1074,16 +1060,12 @@ pub fn outcome(
         if !failed.is_empty() {
             text += "\nClose any program that uses what couldn't be removed.\n";
         }
-        if !plan.from_library {
-            text += &format!("\n\"{name}\" stays on your list.");
-        }
+        text += &format!("\n\"{name}\" stays on your list.");
         return text + &format!("\nTo try the rest again: {APP} remove {name}\n");
     }
     let lost = taken_away(&r.changes);
     let too_slow = &r.changes.elsewhere.too_slow;
-    if plan.from_library {
-        text += &format!("Removed what the library knows about \"{name}\".\n{kept}");
-    } else if kept.is_empty() && lost.is_empty() && r.complete && too_slow.is_empty() {
+    if kept.is_empty() && lost.is_empty() && r.complete && too_slow.is_empty() {
         text += &format!("Completely removed \"{name}\".\n");
     } else {
         text += &format!("Removed \"{name}\".\n{kept}");
@@ -1107,9 +1089,6 @@ pub fn outcome(
     {
         text += "\nThe files are in the trash, in case you want something back.\n";
     }
-    if plan.from_library {
-        return text;
-    }
     let Some(Farewell {
         records,
         is_still_there,
@@ -1131,44 +1110,22 @@ pub fn outcome(
     )
 }
 
-/// Says where the list that follows comes from.
-pub fn from_library(name: &str) -> String {
-    let name = clean(name);
+/// Something is new, but nothing says that it is from the install.
+pub fn unclear(new: &[PathBuf], home: &Path) -> String {
+    const MOST: usize = 5;
+    let mut lines: Vec<String> = new
+        .iter()
+        .take(MOST)
+        .map(|path| tilde(path, home))
+        .collect();
+    if new.len() > MOST {
+        lines.push(format!("and {} more", new.len() - MOST));
+    }
     format!(
-        "\n\"{name}\" wasn't recorded on this computer. The library only knows where it usually puts \
-         things, so please read this first.\n"
+        "There is no receipt, because nothing that changed can be put down to the install for sure.\n\
+         New since it began, from it or from another program:\n  {}\n",
+        lines.join("\n  ")
     )
-}
-
-/// After a removal that the library was used for.
-pub fn copies_kept(name: &str) -> String {
-    let name = clean(name);
-    format!("\nCopies of the changed settings are kept. To delete them: {APP} forget {name}\n")
-}
-
-/// After the removal of an install that was recorded.
-pub fn library_knows_more(name: &str) -> String {
-    let name = clean(name);
-    format!(
-        "\nThe library also knows things of \"{name}\" that are still here. To see them: {APP} remove \
-         {name}\n"
-    )
-}
-
-pub fn tools(tools: &[Tool]) -> String {
-    let width = tools.iter().map(|tool| tool.name.chars().count()).max();
-    let width = width.unwrap_or(0);
-    let line = |tool: &Tool| {
-        let others = match tool.also_called.is_empty() {
-            true => String::new(),
-            false => format!("  also called {}", tool.also_called.join(", ")),
-        };
-        format!("  {:<width$}{others}", tool.name)
-            .trim_end()
-            .to_string()
-            + "\n"
-    };
-    tools.iter().map(line).collect()
 }
 
 /// The records that `forget` is about to delete.

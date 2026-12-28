@@ -69,6 +69,98 @@ fn is_recording(pc: &Pc) -> bool {
     pc.path("data/pending").exists()
 }
 
+/// npm keeps the packages of each Node apart, and the command `tsc` has another name than its package.
+#[test]
+fn a_package_for_a_node_of_fnm_gets_a_receipt_and_goes_again() {
+    let pc = Pc::new();
+    let node = "home/.local/share/fnm/node-versions/v22.1.0/installation";
+    pc.write(&format!("{node}/bin/node"), "node");
+    pc.write(&format!("{node}/lib/node_modules/npm/x"), "npm");
+    let line = "npm install -g typescript";
+    before(&pc, "t1", line);
+    let new = [
+        format!("{node}/lib/node_modules/typescript/package.json"),
+        format!("{node}/bin/tsc"),
+    ];
+    for file in &new {
+        pc.write(file, "new");
+    }
+    assert!(after(&pc, "t1", line).is_some());
+    let removed = pc.tool(&["remove", "typescript", "--yes"]);
+    assert!(
+        removed.out.contains("Completely removed"),
+        "{}",
+        removed.out
+    );
+    assert!(new.iter().all(|file| !pc.path(file).exists()));
+    assert!(pc.path(&format!("{node}/lib/node_modules/npm/x")).exists());
+}
+
+/// The editor updates others by itself at the same time.
+#[test]
+fn an_extension_is_called_by_its_own_name() {
+    for editor in [("code", ".vscode"), ("cursor", ".cursor")] {
+        let pc = Pc::new();
+        let folder = format!("home/{}/extensions", editor.1);
+        pc.write(&format!("{folder}/other.theme-1.0.0/x"), "old");
+        let line = format!("{} --install-extension ms-python.python", editor.0);
+        before(&pc, "t1", &line);
+        pc.write(&format!("{folder}/ms-python.python-2026.1.0/x"), "new");
+        pc.write(
+            &format!("{folder}/ms-python.debugpy-2026.1.0/x"),
+            "comes along",
+        );
+        pc.write(&format!("{folder}/other.theme-1.1.0/x"), "an update");
+        assert!(after(&pc, "t1", &line).is_some(), "{line}");
+        assert_eq!(receipts(&pc)[0]["name"], "python");
+        let removed = pc.tool(&["remove", "python", "--yes"]);
+        assert_eq!(removed.code, 0, "{}{}", removed.out, removed.err);
+        assert!(
+            !pc.path(&format!("{folder}/ms-python.python-2026.1.0"))
+                .exists()
+        );
+        assert!(
+            !pc.path(&format!("{folder}/ms-python.debugpy-2026.1.0"))
+                .exists()
+        );
+        assert!(pc.path(&format!("{folder}/other.theme-1.1.0")).exists());
+        assert!(pc.path(&format!("{folder}/other.theme-1.0.0")).exists());
+    }
+}
+
+/// It must not look as if nothing had happened.
+#[test]
+fn says_so_if_nothing_can_be_put_down_to_the_install() {
+    let pc = Pc::new();
+    pc.write("home/.other/lib/x", "old");
+    before(&pc, "t1", INSTALL);
+    pc.write("home/.other/lib/strange-thing/x", "new");
+    let said = after(&pc, "t1", INSTALL).unwrap();
+    let told = said["systemMessage"].as_str().unwrap();
+    assert!(told.contains("no receipt"), "{told}");
+    assert!(told.contains("strange-thing"), "{told}");
+    // An installer chooses the names of its files, so Claude doesn't get to see them.
+    assert_eq!(said.get("hookSpecificOutput"), None);
+    assert_eq!(receipts(&pc).len(), 0);
+    assert!(!is_recording(&pc));
+}
+
+/// Browsers and other programs always write something.
+#[test]
+fn says_nothing_about_what_other_programs_always_do() {
+    let pc = Pc::new();
+    pc.write("home/.other/data/log", "old");
+    pc.write("home/AppData/Local/Other/x", "old");
+    before(&pc, "t1", INSTALL);
+    pc.write("home/.other/data/log", "old and new");
+    pc.write("home/.other/data/log2", "new");
+    pc.write("home/AppData/Local/Google/Chrome/User Data/x", "new");
+    pc.write("home/.other/Cache/x", "new");
+    pc.write("home/projects/app/x", "yours");
+    assert_eq!(after(&pc, "t1", INSTALL), None);
+    assert!(!is_recording(&pc));
+}
+
 #[test]
 fn an_install_by_the_agent_leaves_a_receipt() {
     let pc = Pc::new();
@@ -108,6 +200,46 @@ fn an_install_by_the_agent_leaves_a_receipt() {
     assert_eq!(removed.code, 0, "{}{}", removed.out, removed.err);
     assert!(!pc.path("home/.demo").exists());
     assert_eq!(pc.read("home/.bashrc"), "mine\n");
+}
+
+#[test]
+fn an_install_inside_a_script_gets_a_receipt_too() {
+    let pc = Pc::new();
+    let project = pc.path("home/projects/app");
+    pc.write("home/projects/app/Makefile", "deps:\n\tbrew install demo\n");
+    let mut line = command("PreToolUse", "t1", "make deps");
+    line["cwd"] = json!(project);
+    assert_eq!(tell(&pc, &line), None);
+    assert!(is_recording(&pc));
+    pc.write("home/.demo/bin/demo", "x");
+    let mut line = command("PostToolUse", "t1", "make deps");
+    line["cwd"] = json!(project);
+    assert!(tell(&pc, &line).is_some());
+    let saved = receipt(&pc, "demo");
+    assert_eq!(saved["commands"], json!(["make deps"]));
+}
+
+/// Claude can start it, but the answer has to be yours.
+#[test]
+fn a_removal_without_anyone_to_answer_says_what_to_do() {
+    let pc = Pc::new();
+    before(&pc, "t1", INSTALL);
+    pc.write("home/.demo/bin/demo", "x");
+    let answer = after(&pc, "t1", INSTALL).unwrap();
+    let context = answer["hookSpecificOutput"]["additionalContext"].as_str();
+    let context = context.unwrap();
+    assert!(context.contains("in a terminal of their own"), "{context}");
+    assert!(!context.contains("--yes"), "{context}");
+
+    let removed = pc.tool(&["remove", "demo"]);
+    assert_eq!(removed.code, 1);
+    for part in ["nothing was changed", "nobody", "terminal"] {
+        assert!(removed.err.contains(part), "{part} in {}", removed.err);
+    }
+    assert!(pc.path("home/.demo/bin/demo").exists());
+    let removed = pc.answer(&["remove", "demo"], "y\n");
+    assert_eq!(removed.code, 0, "{}{}", removed.out, removed.err);
+    assert!(!pc.path("home/.demo").exists());
 }
 
 #[test]

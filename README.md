@@ -12,11 +12,11 @@ whatgotin run --name bun "curl -fsSL https://bun.com/install | bash"
 whatgotin remove bun
 ```
 
-With Claude Code, it can do that [by itself](#automatic-receipts-in-claude-code): whatever the agent installs
-on your computer gets a receipt, and you don't have to think of it.
+With Claude Code, it can do that [by itself](#automatic-receipts-in-claude-code): when the agent runs an install
+command, you get a receipt, and you don't have to think of it.
 
-It works on Windows, macOS and Linux, and just as well for commands from a tutorial or a colleague. It can
-also remove [well-known tools](#tools-you-already-had) that were there before it.
+It works on Windows, macOS and Linux, and just as well for commands from a tutorial or a colleague. It has to
+be there first: it can only reverse installs that it has recorded.
 
 It doesn't decide for you whether a command is safe. It runs it, and then shows you what it did. See
 [Limits](#limits).
@@ -201,8 +201,21 @@ whatgotin has recorded this install:
   5 seconds each time, and longer for the first one after a restart. For any other command, all of it together
   takes about 0.04 seconds.
 
-It goes by what the command says. So it misses an install that is hidden in something else, such as a script of
-your project or `make setup`. Use `run` for those, or put `start` and `stop` around them.
+It goes by what the command says, and by what is in the script that it runs: shell, PowerShell and batch files,
+a `Makefile` or `justfile`, the scripts in `package.json`, and commands in Python and JavaScript files. It only
+reads those. Some things it misses:
+
+- an install in a script that puts its commands together while it runs, or gets them from somewhere else
+- a program that installs something without saying so in its command
+- files that Claude writes itself, without a command, and `claude mcp add`, which only changes `~/.claude.json`
+
+Use `run` for those, or put `start` and `stop` around them.
+
+If something new appeared and nothing ties it to the install, there is no receipt. `whatgotin` tells you that,
+and shows you what is new.
+
+To take something back, run `whatgotin remove` in your own terminal. If Claude runs it, there is nobody to answer
+the question, so nothing changes, and it says so.
 
 **Other agents** can use `whatgotin run` too. Put a line like this into the file with their instructions, such as
 `AGENTS.md`:
@@ -226,8 +239,7 @@ The saved record of an install is called a receipt.
   `whatgotin auto off` ends that.
 - **`whatgotin finish`** saves the receipt of an install that was cut off, for example by a restart.
   With `--discard` it throws the unfinished record away instead, and removes nothing.
-- **`whatgotin list`** lists your receipts. With `--library` it lists the tools that it can remove without
-  one.
+- **`whatgotin list`** lists your receipts.
 - **`whatgotin show <name>`** shows what an install added and changed.
   With `--full` it lists every file. With `--markdown` you can paste it into an issue or a chat: it says `~`
   instead of your home folder, so your user name isn't in there. It also leaves out the names of files
@@ -253,37 +265,13 @@ The saved record of an install is called a receipt.
 
 `list`, `show` and `owns` also have `--json`.
 
-## Tools you already had
-
-`whatgotin` has a library of well-known tools, so that `remove` also works for one that you never
-recorded, such as `whatgotin remove node`. If you do have a receipt for it, that comes first, also if you
-type another name of the same tool.
-
-`whatgotin list --library` shows which tools it knows on your system. On macOS that is only Bun and Deno so
-far. The others follow.
-
-The library can't know everything about your computer, so it is more careful than a receipt:
-
-- It says that the install wasn't recorded, and shows the list first, as always.
-- It asks about each place that may hold your own data, one at a time. With `--yes`, all of those stay.
-- A link to something else, such as Homebrew's own copy of the tool, counts as maybe yours too.
-- If the tool has an uninstaller, that needs a yes of its own, because it deletes things for good and may
-  take more than the list shows. So `--yes` doesn't work then.
-- Lines in a shell profile only go if they are exactly what the tool writes, and you say yes for that
-  file. You may have written them yourself.
-- At the end it says "Removed what the library knows about ...", never "Completely removed".
-
-It is a part of the program, so nothing has to be downloaded and no other program can change it. The
-files are in [`library`](library), made by installing each tool on a throwaway machine.
-[Adding a tool](CONTRIBUTING.md#add-a-tool-to-the-library) takes a few lines.
-
 ## What it watches
 
 `whatgotin` looks at these places before and after the install, and compares:
 
 | | Folders | System |
 | --- | --- | --- |
-| Windows | your home folder, `ProgramData`, `Program Files`, `Program Files (x86)` | PATH and other environment variables, services, scheduled tasks, startup entries, installed programs, registry keys of programs |
+| Windows | your home folder, `ProgramData`, `Program Files`, `Program Files (x86)` | PATH and other environment variables, services, scheduled tasks, startup entries, installed programs, apps from the Microsoft Store, registry keys of programs |
 | macOS | your home folder, `/Library`, `/Applications`, `/usr/local`, `/opt`, `/etc` | startup items (launch agents and daemons), jobs of cron, Homebrew packages |
 | Linux | your home folder, `/usr/local`, `/opt`, `/etc` | systemd services, jobs of cron, packages from apt, rpm and pacman |
 
@@ -407,8 +395,7 @@ It also never removes:
 - It is not a virus scanner, and it can't clean up after harmful software. An installer that wants to
   hide something from it can. For example, it doesn't notice a changed file that has kept its size and
   date.
-- It only knows installs that you recorded with it, and the tools in its library. The library knows the
-  usual places. If you chose another folder during an install, it can only find the tool's uninstaller.
+- It only knows installs that you recorded with it. It can't remove a tool that was there before.
 - What an install overwrote or deleted can't be brought back. Only shell profiles and the other small
   settings files can.
 - It doesn't see changes in the folders of the system, such as `C:\Windows`, or on USB sticks and network
@@ -417,6 +404,12 @@ It also never removes:
   `remove` asks before it goes.
 - If something else adds files at the same time, those can end up in the receipt too. Read what `remove`
   shows you before you say yes.
+- A new folder right in your home folder only counts if it is named after the tool, or if something else of the
+  install leads to it, such as a new entry in the PATH. It could be your own work. The receipt lists it as
+  "Unsure".
+- A package for Node, Python or Ruby is removed by its files and commands. For conda, that can leave some
+  libraries behind, which the receipt lists as "Unsure". For an extension of VS Code or a similar editor, the
+  editor's own list of extensions stays as it is.
 - A service, scheduled task, registry key or other system setting can stay behind if nothing about it
   points to the tool, such as its name or the program it runs. The receipt lists it as "Unsure".
 - It can't look into folders that only an administrator may open. It can tell that something was added to

@@ -3,7 +3,7 @@
 use crate::belongs::{is_called, is_in_list, is_noisy, leads_into};
 use crate::changes::{AddedTree, Edit, Own, SettingsEdit, Snapshot, copies};
 use crate::places::{Places, is_inside};
-use crate::system::{Scope, SystemItem};
+use crate::system::{ItemKind, Scope, SystemItem};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -47,7 +47,7 @@ impl Elsewhere {
         before: &Snapshot,
         after: &Snapshot,
         own: &Own,
-        settings: &[SettingsEdit],
+        clues: &Clues,
         places: &Places,
     ) -> Elsewhere {
         let mut all = Elsewhere {
@@ -60,14 +60,10 @@ impl Elsewhere {
         all.too_slow.extend(after.files.too_slow.clone());
         all.too_slow.sort();
         all.too_slow.dedup();
-        if found.trees.is_empty() {
-            return all;
-        }
-        let clues = Clues::new(before, after, settings);
         let guard = places.guard();
         for tree in found.trees {
             // A question about something that can never go would help nobody.
-            let may_go = is_likely(&tree, &clues, own, places) && guard.may_ask(&tree.root).is_ok();
+            let may_go = is_likely(&tree, clues, own, places) && guard.may_ask(&tree.root).is_ok();
             match may_go {
                 true => all.folders.push(tree),
                 false => all.added.push(tree.root),
@@ -124,7 +120,7 @@ fn is_likely(tree: &AddedTree, clues: &Clues, own: &Own, places: &Places) -> boo
 }
 
 /// What is new on the computer and has a path in it.
-struct Clues<'a> {
+pub struct Clues<'a> {
     path: Vec<&'a str>,
     items: Vec<&'a SystemItem>,
     /// What the install put in settings files, with one kind of slashes.
@@ -132,20 +128,30 @@ struct Clues<'a> {
 }
 
 impl<'a> Clues<'a> {
-    fn new(before: &'a Snapshot, after: &'a Snapshot, settings: &[SettingsEdit]) -> Clues<'a> {
+    pub fn new(before: &'a Snapshot, after: &'a Snapshot, settings: &[SettingsEdit]) -> Clues<'a> {
         let (old, new) = (&before.system, &after.system);
         let is_new = |entry: &&(Scope, String)| copies(&old.path, entry) == 0;
         let path = new.path.iter().filter(is_new);
+        let items = new.items.difference(&old.items);
         let edits = settings.iter().flat_map(|file| &file.edits);
         let line = |edit: &Edit| String::from_utf8_lossy(&edit.added).replace('\\', "/");
         Clues {
             path: path.map(|(_, entry)| entry.as_str()).collect(),
-            items: new.items.difference(&old.items).collect(),
+            items: items.filter(|item| old.looked_for(item)).collect(),
             lines: edits.map(line).collect(),
         }
     }
 
-    fn lead_into(&self, folder: &Path) -> bool {
+    /// New entries in the lists of installed programs and packages.
+    pub fn programs(&self) -> Vec<&'a SystemItem> {
+        let items = self.items.iter().copied();
+        let is_program = |item: &&SystemItem| {
+            [ItemKind::InstalledProgram, ItemKind::Package].contains(&item.kind)
+        };
+        items.filter(is_program).collect()
+    }
+
+    pub fn lead_into(&self, folder: &Path) -> bool {
         let text = folder.to_string_lossy().replace('\\', "/");
         // `/data/sdk-2` is another folder.
         let is_whole = |after: &str| !after.starts_with(|c: char| c.is_alphanumeric() || c == '-');
@@ -163,7 +169,7 @@ impl<'a> Clues<'a> {
 mod tests {
     use super::*;
     use crate::changes::Changes;
-    use crate::system::{ItemKind, SystemState};
+    use crate::system::SystemState;
     use crate::test_pc::Pc;
     use std::collections::BTreeMap;
     use std::fs;
