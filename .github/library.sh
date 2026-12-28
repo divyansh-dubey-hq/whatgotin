@@ -2,6 +2,7 @@
 # Installs and removes real tools, to make the files of the library. Only for GitHub's throwaway
 # machines: library.yml runs it. Records the tools in $TOOLS, or those that a pull request changes, or
 # else all without a file for this system.
+# With $MEASURE, it measures what their own uninstallers leave behind instead: leftovers.yml does that.
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for GitHub"; exit 1; }
 
@@ -27,12 +28,21 @@ export TOOLS="${TOOLS:-}"
 import os, pathlib, sys, tomllib
 system, wanted = sys.argv[1], os.environ.get("TOOLS", "").split()
 found, folders = [], {folder.name: folder for folder in pathlib.Path("library").iterdir()}
+measured = None
+if os.environ.get("MEASURE"):
+    ways = tomllib.loads(pathlib.Path("leftovers/tools.toml").read_text("utf-8"))
+    # Without a date, nobody has compared the command with the page of the tool.
+    measured = {name for name, on in ways.items() if on.get(system, {}).get("checked")}
 unknown = [name for name in wanted if name not in folders]
 if unknown:
     sys.exit(f"not in the library: {', '.join(unknown)}")
 for folder in folders.values():
     recipe = tomllib.loads((folder / "tool.toml").read_text("utf-8")).get(system)
     is_new = not (folder / f"{system}.json").exists()
+    if measured is not None:
+        if folder.name not in measured:
+            continue
+        is_new = True
     if recipe and (folder.name in wanted if wanted else is_new):
         found.append((bool(recipe.get("admin")), folder.name))
 # On one machine, those with admin rights come last. They may leave folders that only root can use.
@@ -60,6 +70,7 @@ PYTHON
 
 options="--exact --ignored --nocapture"
 record="job_records_tools $options"
+[ -z "${MEASURE:-}" ] || record="job_measures_tools $options"
 export RAYON_NUM_THREADS=32
 failed=0
 show() {
@@ -87,6 +98,7 @@ exec su me -c "/program/recording $RECORD"
 BASH
     while read -r tool who; do
         docker run --rm -e CI -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e RAYON_NUM_THREADS \
+            -e GITHUB_SERVER_URL -e GITHUB_REPOSITORY -e GITHUB_RUN_ID \
             -e RECORD="$record" -e LIBRARY_TOOLS="$tool" -e LIBRARY_FOLDER=/library \
             -e LIBRARY_RESULTS=/results -v "$program:/program:ro" -v "$PWD/library:/library:ro" \
             -v "$results:/results" \

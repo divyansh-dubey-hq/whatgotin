@@ -1,25 +1,31 @@
 //! Makes the files of the library. Installs each tool for real, writes down what it left behind, and
 //! removes it in both ways: with its own receipt, and with the new file. The real thing only runs on
 //! GitHub's throwaway machines, and here with a pretend tool.
+//!
+//! Another job also uninstalls each tool the way its makers say, and measures what that leaves behind.
 mod common;
 use common::{Pc, said};
 use engine::belongs::is_or_holds_shared;
-use engine::changes::{Changes, Own, Snapshot, compare, take};
+use engine::changes::{Changes, Own, Snapshot, compare, now_ms, take};
 use engine::library::describe::{Recipe, Recipes, describe};
 use engine::library::{Tool, read};
 use engine::places::Places;
 use engine::receipt::{Receipt, Store};
 use engine::removal::{remove_with, this_trash};
+use engine::report::{item_line, lines_of, tilde};
 use engine::run::known_names;
 use engine::snapshot::Kind;
-use engine::system::{ItemKind, SystemItem, this_computer};
+use engine::system::{ItemKind, System, SystemItem, this_computer};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::env::{consts::OS, var};
 use std::fs;
 use std::io::Write;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 const YES_TO_ALL: usize = 60;
 
@@ -203,9 +209,12 @@ impl Job {
 
 /// Takes away what GitHub's machines already have.
 fn prepare(recipe: &Recipe) {
-    if recipe.before.is_empty() {
-        return;
+    if !recipe.before.is_empty() {
+        in_a_shell(&recipe.before, "before");
     }
+}
+
+fn in_a_shell(script: &str, what: &str) {
     let mut command = if cfg!(windows) {
         let mut command = Command::new("powershell");
         command.args(["-NoProfile", "-Command"]);
@@ -215,12 +224,11 @@ fn prepare(recipe: &Recipe) {
         command.arg("-c");
         command
     };
-    run(command.arg(&recipe.before), "", "before");
+    run(command.arg(script), "", what);
 }
 
-/// The new file only gets its name when everything is checked.
-fn record(folder: &Path, results: &Path, name: &str) {
-    let recipes = recipes(folder, name);
+/// Makes sure that the tool isn't here yet, and looks at the machine without it.
+fn start(recipes: &Recipes, name: &str) -> Job {
     let recipe = recipes
         .on(OS)
         .unwrap_or_else(|| panic!("{name} has no [{OS}]"));
@@ -243,13 +251,20 @@ fn record(folder: &Path, results: &Path, name: &str) {
         "{name} is already here, so this would prove nothing. Take it away with `before`"
     );
     let before = take(&places, &*this_computer()).unwrap();
-    let job = Job {
+    Job {
         name: name.into(),
         recipe: recipe.clone(),
         places,
         store,
         before,
-    };
+    }
+}
+
+/// The new file only gets its name when everything is checked.
+fn record(folder: &Path, results: &Path, name: &str) {
+    let recipes = recipes(folder, name);
+    let job = start(&recipes, name);
+    let recipe = &job.recipe;
 
     let receipt = job.install();
     ours(&["show", name, "--full"], "");
@@ -325,9 +340,194 @@ fn record(folder: &Path, results: &Path, name: &str) {
     println!("DONE {name}");
 }
 
+/// How the makers of a tool say to uninstall it. See `leftovers/tools.toml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Official {
+    page: String,
+    checked: Option<String>,
+    command: Option<String>,
+    by_hand: Option<String>,
+}
+
+type Ways = BTreeMap<String, BTreeMap<String, Official>>;
+
+fn official_ways(file: Option<String>) -> Ways {
+    let text = match file {
+        Some(file) => fs::read_to_string(file).unwrap(),
+        None => include_str!("../leftovers/tools.toml").into(),
+    };
+    toml::from_str(&text).unwrap()
+}
+
+#[derive(Default, Serialize)]
+struct Amount {
+    files: usize,
+    bytes: u64,
+    places: BTreeSet<String>,
+}
+
+/// What is still there of a tool after it was uninstalled.
+#[derive(Default, Serialize)]
+struct Left {
+    program: Amount,
+    /// An uninstaller may leave settings and your own work on purpose.
+    maybe_yours: Amount,
+    lines: Vec<String>,
+    path: Vec<String>,
+    system: Vec<String>,
+}
+
+impl Left {
+    fn new(changes: &Changes, tool: &Tool, places: &Places) -> Left {
+        let home = &places.roots[0];
+        let program = Tool {
+            program: tool.program.clone(),
+            ..Tool::default()
+        };
+        let mut left = Left::default();
+        for tree in &changes.added {
+            let mut root: Option<&Path> = None;
+            for (path, entry) in &tree.entries {
+                let is_known = root.is_some_and(|root| path.starts_with(root));
+                if !is_known && !is_or_holds_shared(path, places) {
+                    root = Some(path);
+                }
+                if entry.kind == Kind::Dir {
+                    continue;
+                }
+                let amount = match program.holds(path, places) {
+                    true => &mut left.program,
+                    false => &mut left.maybe_yours,
+                };
+                amount.files += 1;
+                amount.bytes += entry.size;
+                amount.places.insert(tilde(root.unwrap_or(path), home));
+            }
+        }
+        for edit in &changes.settings {
+            let file = tilde(&edit.path, home);
+            let lines = lines_of(edit).into_iter();
+            let lines = lines.filter(|line| line.len() > "+ ".len());
+            left.lines
+                .extend(lines.map(|line| format!("{file}: {line}")));
+        }
+        let entries = changes.path_added.iter();
+        left.path = entries
+            .map(|(_, entry)| tilde(Path::new(entry), home))
+            .collect();
+        left.system = changes.items_added.iter().map(item_line).collect();
+        left
+    }
+}
+
+impl Job {
+    fn uninstall_the_official_way(&self, way: &Official) {
+        if let Some(command) = &way.command {
+            return in_a_shell(command, "the official way");
+        }
+        let mut system = this_computer();
+        let find = |system: &dyn System| {
+            let items = system.read().unwrap().items.into_iter();
+            let mut new = items.filter(|item| !self.before.system.items.contains(item));
+            new.find(|item| item.kind == ItemKind::InstalledProgram)
+        };
+        let program = find(&*system).expect("it isn't in the list of installed programs");
+        let command = program.uninstall_command().expect("it has no uninstaller");
+        println!("$ {command}");
+        system.run_uninstaller(&command).unwrap();
+        // Many of them go on in the background, also after they have left the list.
+        let start = Instant::now();
+        while find(&*system).is_some() {
+            assert!(start.elapsed().as_secs() < 300, "it didn't finish");
+            sleep(Duration::from_secs(1));
+        }
+        sleep(Duration::from_secs(20));
+    }
+
+    /// Installs the tool, uninstalls it like this, and looks at what is left.
+    fn measure(&self, tool: &Tool, uninstall: impl FnOnce()) -> Left {
+        let receipt = self.install();
+        uninstall();
+        let left = self.left(&receipt);
+        for path in left.unsure.iter().chain(&left.changed) {
+            println!(
+                "NOTE {}: is this left from it? {}",
+                self.name,
+                path.display()
+            );
+        }
+        Left::new(&left, tool, &self.places)
+    }
+}
+
+/// Uninstalls a tool in two ways, with a new install each time. Writes down what is left, whatever that is.
+fn measure(folder: &Path, results: &Path, name: &str) {
+    let mut ways = official_ways(var("LEFTOVERS_LIST").ok());
+    let way = ways.get_mut(name).and_then(|systems| systems.remove(OS));
+    let way = way.unwrap_or_else(|| panic!("{name} has no way to uninstall it on {OS}"));
+    let Some(checked) = &way.checked else {
+        panic!("{name}: nobody has checked its command, so compare it with its page first");
+    };
+    let recipes = recipes(folder, name);
+    let job = start(&recipes, name);
+
+    // This one shows what is new, and it leaves the machine as it was.
+    let receipt = job.install();
+    let called = &recipes.also_called;
+    let (tool, _) = describe(name, called, &job.recipe, &receipt.changes, &job.places);
+    let installed = Left::new(&receipt.changes, &tool, &job.places);
+    let yes = "y\n".repeat(YES_TO_ALL);
+    let remove = || drop(ours(&["remove", name], &yes));
+    remove();
+    let whatgotin = Left::new(&job.left(&receipt), &tool, &job.places);
+    fs::remove_dir_all(job.store.dir.join("removed")).unwrap();
+
+    let official = job.measure(&tool, || job.uninstall_the_official_way(&way));
+    let run =
+        ["GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"].map(|name| var(name).ok());
+    let run = match run {
+        [Some(server), Some(repository), Some(id)] => {
+            Some(format!("{server}/{repository}/actions/runs/{id}"))
+        }
+        _ => None,
+    };
+    let found = serde_json::json!({
+        "installed": {
+            "files": installed.program.files + installed.maybe_yours.files,
+            "bytes": installed.program.bytes + installed.maybe_yours.bytes,
+        },
+        "install": job.recipe.install.trim(),
+        "uninstall": way.command.as_deref().map(str::trim),
+        "page": way.page,
+        "checked": checked,
+        "by_hand": way.by_hand,
+        "official": official,
+        "whatgotin": whatgotin,
+        "run": run,
+        "measured_ms": now_ms(),
+    });
+    let text = serde_json::to_string_pretty(&found).unwrap() + "\n";
+    println!("{text}");
+    let result = results.join(name).join(format!("{OS}.json"));
+    fs::create_dir_all(result.parent().unwrap()).unwrap();
+    fs::write(result, text).unwrap();
+    println!("DONE {name}");
+}
+
 #[test]
 #[ignore = "installs real tools, so it only runs on GitHub"]
 fn job_records_tools() {
+    for_each_tool(record);
+}
+
+#[test]
+#[ignore = "installs real tools, so it only runs on GitHub"]
+fn job_measures_tools() {
+    for_each_tool(measure);
+}
+
+fn for_each_tool(job: fn(&Path, &Path, &str)) {
     let (Ok(names), Ok(folder)) = (var("LIBRARY_TOOLS"), var("LIBRARY_FOLDER")) else {
         return;
     };
@@ -335,7 +535,7 @@ fn job_records_tools() {
     throwaway_places();
     let failed = names.split_whitespace().filter(|name| {
         println!("\n======== {name}");
-        catch_unwind(|| record(Path::new(&folder), &results, name)).is_err()
+        catch_unwind(|| job(Path::new(&folder), &results, name)).is_err()
     });
     let failed: Vec<&str> = failed.collect();
     assert!(failed.is_empty(), "these failed: {}", failed.join(", "));
@@ -382,6 +582,10 @@ fn pretend(recipe: &str, windows: &str, unix: &str) -> (Pc, common::Said) {
 }
 
 fn pretend_with(pc: Pc, recipe: &str, windows: &str, unix: &str) -> (Pc, common::Said) {
+    pretend_job("job_records_tools", pc, recipe, windows, unix)
+}
+
+fn pretend_job(job: &str, pc: Pc, recipe: &str, windows: &str, unix: &str) -> (Pc, common::Said) {
     let install = pc.installer("install", &["home/.demo/app"], &[], 0, 0);
     let (script, start) = match cfg!(windows) {
         true => (windows.replace('\n', "\r\n"), "@echo off\r\n"),
@@ -396,8 +600,9 @@ fn pretend_with(pc: Pc, recipe: &str, windows: &str, unix: &str) -> (Pc, common:
     let text = format!("[{OS}]\ninstall = '{install}'\n{recipe}");
     pc.write("recipes/demo/tool.toml", &text);
     let done = Command::new(std::env::current_exe().unwrap())
-        .args(["job_records_tools", "--exact", "--ignored", "--nocapture"])
+        .args([job, "--exact", "--ignored", "--nocapture"])
         .env("ENGINE_TEST_ROOT", pc.dir.path())
+        .env("LEFTOVERS_LIST", pc.path("official.toml"))
         .env("LIBRARY_TOOLS", "demo")
         .env("LIBRARY_FOLDER", pc.path("recipes"))
         .env("LIBRARY_RESULTS", pc.path("results"))
@@ -472,6 +677,80 @@ fn does_not_record_what_is_already_there() {
     assert_ne!(said.code, 0);
     let all = said.out + &said.err;
     assert!(all.contains("is already here"), "{all}");
+}
+
+/// Measures a pretend tool. Its own uninstaller runs `script`.
+fn pretend_measurement(checked: &str, windows: &str, unix: &str) -> (Pc, common::Said) {
+    let pc = Pc::new();
+    let script = match cfg!(windows) {
+        true => format!("@echo off\r\n{}", windows.replace('\n', "\r\n")),
+        false => format!("#!/bin/sh\n{unix}"),
+    };
+    let script = script.replace("ROOT", &pc.dir.path().display().to_string());
+    let command = pc.installer("uninstall", &[], &[], 0, 0);
+    fs::write(&command, script).unwrap();
+    let list =
+        format!("[demo.{OS}]\npage = 'https://example.com'\n{checked}\ncommand = '{command}'\n");
+    pc.write("official.toml", &list);
+    pretend_job(
+        "job_measures_tools",
+        pc,
+        "program = ['{home}/.demo']",
+        WINDOWS,
+        UNIX,
+    )
+}
+
+#[test]
+fn measures_what_two_ways_to_uninstall_leave() {
+    let (pc, said) = pretend_measurement(
+        "checked = '2026-12-28'",
+        "rmdir /s /q ROOT\\home\\.demo\n",
+        "rm -r ROOT/home/.demo\n",
+    );
+    assert_eq!(said.code, 0, "{}\n{}", said.out, said.err);
+    let found = pc.read(&format!("results/demo/{OS}.json"));
+    let found: serde_json::Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["installed"]["files"], 2, "{found:#}");
+    let theirs = &found["official"];
+    assert_eq!(theirs["program"]["files"], 0, "{found:#}");
+    // It may have left that on purpose, so it is counted on its own.
+    assert_eq!(theirs["maybe_yours"]["files"], 1, "{found:#}");
+    let places = serde_json::json!(["~/.config/demo"]);
+    assert_eq!(theirs["maybe_yours"]["places"], places);
+    let lines = theirs["lines"].as_array().unwrap();
+    assert!(lines[0].as_str().unwrap().contains("export DEMO=1"));
+    let ours = &found["whatgotin"];
+    assert_eq!(ours["program"]["files"], 0);
+    assert_eq!(ours["maybe_yours"]["files"], 0);
+    assert_eq!(ours["lines"], serde_json::json!([]), "{found:#}");
+    assert_eq!(found["page"], "https://example.com");
+}
+
+#[test]
+fn does_not_measure_a_command_that_nobody_has_checked() {
+    let (pc, said) = pretend_measurement("", "", "");
+    assert_ne!(said.code, 0);
+    let all = said.out + &said.err;
+    assert!(all.contains("compare it with its page first"), "{all}");
+    assert!(!pc.path(&format!("results/demo/{OS}.json")).exists());
+}
+
+#[test]
+fn every_way_to_uninstall_belongs_to_a_tool_of_the_library() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("library");
+    for (name, systems) in official_ways(None) {
+        let recipes = recipes(&folder, &name);
+        for (system, way) in systems {
+            let what = format!("{name} on {system}");
+            assert!(recipes.on(&system).is_some(), "{what}");
+            assert!(way.page.starts_with("https://"), "{what}");
+            assert!(
+                folder.join(&name).join(format!("{system}.json")).exists(),
+                "{what}"
+            );
+        }
+    }
 }
 
 /// What the program believes has to be what a person wrote down, not only what a file says.

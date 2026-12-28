@@ -1,0 +1,58 @@
+# How the makers of each tool say to uninstall it. The job `leftovers` installs a tool on a throwaway
+# machine, uninstalls it in this way, and writes down what is still there. Then it does the same with
+# `whatgotin remove`.
+#
+# A tool is only measured with a date in `checked`: on that day, someone compared `command` with `page`.
+# Without `command`, Windows' own entry for the tool is used, as in its list of installed programs.
+# `by_hand` is what the page tells people to do themselves.
+
+[bun.linux]
+page = "https://bun.com/docs/installation"
+command = 'rm -rf ~/.bun'
+
+[bun.macos]
+page = "https://bun.com/docs/installation"
+command = 'rm -rf ~/.bun'
+
+[miniconda.windows]
+page = "https://www.anaconda.com/docs/getting-started/miniconda/uninstall"
+
+[node.linux]
+page = "https://github.com/nodesource/distributions"
+command = 'apt-get remove -y nodejs'
+
+[node.windows]
+page = "https://nodejs.org/en/download"
+
+[nvm.linux]
+page = "https://github.com/nvm-sh/nvm#uninstalling--removal"
+command = 'rm -rf ~/.nvm'
+by_hand = "take three lines out of your shell profile"
+
+[pyenv.linux]
+page = "https://github.com/pyenv/pyenv#uninstalling-pyenv"
+command = 'rm -rf ~/.pyenv'
+by_hand = "take its lines out of your shell profile"
+
+[rustup.linux]
+page = "https://rust-lang.org/tools/install/"
+command = '~/.cargo/bin/rustup self uninstall -y'
+
+[rustup.windows]
+page = "https://rust-lang.org/tools/install/"
+
+[uv.linux]
+page = "https://docs.astral.sh/uv/getting-started/installation/#uninstallation"
+command = '''
+uv=~/.local/bin/uv
+$uv cache clean && rm -rf "$($uv python dir)" "$($uv tool dir)" && rm ~/.local/bin/uv ~/.local/bin/uvx'''
+
+[uv.windows]
+page = "https://docs.astral.sh/uv/getting-started/installation/#uninstallation"
+command = '''
+$uv = "$HOME\.local\bin\uv.exe"
+& $uv cache clean
+foreach ($folder in (& $uv python dir), (& $uv tool dir)) {
+    if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+}
+Remove-Item $HOME\.local\bin\uv.exe, $HOME\.local\bin\uvx.exe, $HOME\.local\bin\uvw.exe'''
