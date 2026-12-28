@@ -6,7 +6,9 @@ use crate::open;
 use crate::pending::{Open, Pending, Started};
 use crate::places::{APP, Places};
 use crate::receipt::{FORMAT, Receipt, Store, check_name};
+use crate::removal::plan::plan;
 use crate::secrets::{HIDDEN, hide, hide_args};
+use crate::snapshot::list_files;
 use crate::system::{AS_ADMIN, ItemKind, System, needs_elevation, system_program};
 use crate::typed;
 use anyhow::{Context, bail};
@@ -18,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CommandLine {
@@ -328,6 +331,52 @@ pub fn save_receipt(
     store.save(&receipt, &originals)?;
     pending.discard()?;
     Ok(Some(receipt))
+}
+
+/// What a recording would do, without an install and without saving anything of it.
+pub fn time_each_step(places: &Places, system: &dyn System) -> anyhow::Result<String> {
+    let mut text = String::new();
+    let mut last = Instant::now();
+    let mut note = |what: &str, much: String| {
+        text += &format!("{what:<9} {:>6.2}s  {much}\n", last.elapsed().as_secs_f32());
+        last = Instant::now();
+    };
+    let files = list_files(places);
+    let (items, unread) = (files.entries.len(), files.unreadable.len());
+    note("files", format!("{items} items, {unread} unreadable"));
+    let state = system.read()?;
+    note("system", format!("{} items", state.items.len()));
+    let before = Snapshot {
+        files,
+        system: state,
+        ..Snapshot::default()
+    };
+    let bytes = before.to_bytes()?;
+    note("pack", format!("{} MB", bytes.len() / 1_000_000));
+    let before = Snapshot::from_bytes(&bytes)?;
+    note("unpack", String::new());
+    drop(bytes);
+    let after = take(places, system)?;
+    note("look", "the whole second one".into());
+    let changes = compare(&before, &after, &Own::default(), places);
+    note("compare", format!("{} changes", changes.unsure.len()));
+    let receipt = Receipt {
+        format: FORMAT,
+        name: APP.into(),
+        by: None,
+        commands: Vec::new(),
+        started_ms: 0,
+        finished_ms: 0,
+        exit_code: None,
+        complete: true,
+        recordings: Vec::new(),
+        changes,
+    };
+    let plan = plan(&receipt, &after, &[], places, &[]);
+    note("plan", format!("{} steps for a removal", plan.steps.len()));
+    drop((before, after));
+    note("tidy up", String::new());
+    Ok(text)
 }
 
 static INSTALLING: AtomicBool = AtomicBool::new(false);

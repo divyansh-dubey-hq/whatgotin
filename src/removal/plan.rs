@@ -12,6 +12,7 @@ use crate::ssh::{self, Difference};
 use crate::system::{ItemKind, Scope, System, SystemItem, is_in_key};
 use crate::system::{has_whole_path, join_command, split_command};
 use crate::system::{may_remove_item, may_remove_key, may_remove_path_entry};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -284,12 +285,7 @@ pub fn plan(
     }
 
     let look = Look {
-        now: now
-            .files
-            .entries
-            .iter()
-            .map(|(p, e)| (key(p), (p.as_path(), *e)))
-            .collect(),
+        now: that_matter(changes, now),
         unreadable: &now.files.unreadable,
         shared: others
             .iter()
@@ -376,6 +372,21 @@ fn order(step: &Step) -> u8 {
 /// Compares path by path, so that a folder comes right before everything inside it.
 fn key(path: &Path) -> PathBuf {
     path_key(path).into()
+}
+
+/// The files that this receipt could be about, in any spelling. There are many hundred thousand
+/// others.
+fn that_matter<'a>(changes: &Changes, now: &'a Snapshot) -> BTreeMap<PathBuf, (&'a Path, Entry)> {
+    let roots = changes.added.iter().map(|tree| &tree.root);
+    let roots = roots.chain(&changes.changed).chain(&changes.closed);
+    let roots: HashSet<PathBuf> = roots.map(|path| key(path)).collect();
+    let all = now.files.entries.par_iter().filter_map(|(path, entry)| {
+        let key = key(path);
+        let is_wanted = key.ancestors().any(|folder| roots.contains(folder));
+        is_wanted.then_some((key, (path.as_path(), *entry)))
+    });
+    // A tree is quicker to build from a list that is in order.
+    all.collect::<Vec<_>>().into_iter().collect()
 }
 
 struct Look<'a> {

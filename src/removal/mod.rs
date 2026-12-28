@@ -562,7 +562,7 @@ fn was_agreed(step: &Step, agreed: &RemovalPlan, now: &Snapshot) -> bool {
         // its files can go as a whole if those were the last ones.
         Step::Trash { path, .. } => {
             let here = &now.files.entries;
-            let mut inside = here.iter().filter(|(p, _)| is_inside(p, path));
+            let mut inside = here.below(path).iter();
             was_shown(path)
                 || here.contains_key(path)
                     && inside.all(|(p, e)| e.kind == Kind::Dir || was_shown(p))

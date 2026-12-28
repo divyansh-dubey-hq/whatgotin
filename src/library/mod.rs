@@ -230,8 +230,7 @@ impl Tool {
             {
                 continue;
             }
-            let inside = entries.range(root.to_path_buf()..);
-            let inside = inside.take_while(|(path, _)| path.starts_with(root));
+            let inside = entries.below(root).iter();
             let program = inside.filter(|(path, _)| !may_be_yours(path));
             let program = program.map(|(path, entry)| (path.clone(), *entry));
             added.push(AddedTree::new(root.to_path_buf(), program.collect()));

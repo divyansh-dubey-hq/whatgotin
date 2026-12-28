@@ -2,6 +2,7 @@
 use crate::belongs::{Clues, belongs, browser_folders, class_name, is_shared, own_folders};
 use crate::held;
 use crate::installs::Reach;
+use crate::listing::Listing;
 use crate::places::{Places, is_inside, path_key};
 use crate::snapshot::{Entry, Files, Kind, list_files, modified_ms};
 use crate::ssh;
@@ -158,6 +159,16 @@ pub fn take(places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
     take_within(Reach::Everything, places, system)
 }
 
+impl Snapshot {
+    pub fn to_bytes(&self) -> anyhow::Result<Vec<u8>> {
+        Ok(postcard::to_stdvec(self)?)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Snapshot> {
+        Ok(postcard::from_bytes(bytes)?)
+    }
+}
+
 /// Lists the files only if everything is within reach.
 pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
     let taken_ms = now_ms();
@@ -289,20 +300,18 @@ fn compare_files(
         folders.find(|folder| is_inside(path, folder)).cloned()
     };
 
-    let mut gone: HashMap<String, (&PathBuf, &Entry)> = old
-        .iter()
-        .filter(|(path, _)| !new.contains_key(*path))
+    let (gone, different) = Listing::compare(old, new);
+    let mut gone: HashMap<String, (&PathBuf, &Entry)> = gone
+        .into_iter()
         .map(|(path, entry)| (path_key(path), (path, entry)))
         .collect();
     let mut trees: Vec<(PathBuf, Vec<(PathBuf, Entry)>)> = Vec::new();
     let mut changed: Vec<&PathBuf> = Vec::new();
 
     // Paths are sorted, so a folder always comes right before its contents.
-    for (path, entry) in new {
-        let was = old
-            .get(path)
-            // The same path with different capitals is not a new one.
-            .or_else(|| gone.remove(&path_key(path)).map(|(_, e)| e));
+    for (path, entry, was) in different {
+        // The same path with different capitals is not a new one.
+        let was = was.or_else(|| gone.remove(&path_key(path)).map(|(_, e)| e));
         if was == Some(entry) || settings.contains(&path_key(path)) {
             continue;
         }

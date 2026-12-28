@@ -9,6 +9,7 @@ pub mod hook;
 pub mod installs;
 mod json_text;
 pub mod library;
+pub mod listing;
 pub mod open;
 pub mod owns;
 pub mod pending;

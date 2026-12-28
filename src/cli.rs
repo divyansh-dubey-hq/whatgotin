@@ -127,7 +127,7 @@ enum Command {
         #[command(subcommand)]
         agent: Agent,
     },
-    /// Time one listing of this computer. Prints counts only
+    /// Time each step of a recording on this computer. Changes nothing, and prints counts only
     #[command(hide = true)]
     DebugList,
 }
@@ -333,13 +333,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
         }
         Command::DebugList => {
-            let start = std::time::Instant::now();
-            let files = crate::snapshot::list_files(&places);
-            let (found, skipped) = (files.entries.len(), files.unreadable.len());
-            let seconds = start.elapsed().as_secs_f32();
-            print(&format!(
-                "{found} items, {skipped} unreadable, {seconds:.2}s\n"
-            ))?;
+            print(&crate::run::time_each_step(&places, &*this_computer())?)?;
         }
     }
     Ok(ExitCode::SUCCESS)

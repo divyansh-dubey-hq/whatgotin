@@ -142,7 +142,7 @@ impl Pending<'_> {
     pub fn save(&self, started: &Started, before: &Snapshot) -> anyhow::Result<()> {
         let folder = self.store.hold()?.folder("pending")?;
         folder.write_whole("started.json", &serde_json::to_vec(started)?)?;
-        folder.write_whole("before", &postcard::to_stdvec(before)?)
+        folder.write_whole("before", &before.to_bytes()?)
     }
 
     /// Only what is known about the commands. The first look stays.
@@ -157,7 +157,7 @@ impl Pending<'_> {
         }
         let read = || -> anyhow::Result<_> {
             let started = self.started()?;
-            let before = postcard::from_bytes(&fs::read(self.dir.join("before"))?)?;
+            let before = Snapshot::from_bytes(&fs::read(self.dir.join("before"))?)?;
             Ok((started, before))
         };
         read().with_context(|| {

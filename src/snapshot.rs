@@ -1,4 +1,5 @@
 //! Lists the files in the watched places.
+use crate::listing::Listing;
 use crate::places::{Places, path_key};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ pub struct Entry {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Files {
-    pub entries: BTreeMap<PathBuf, Entry>,
+    pub entries: Listing,
     /// Folders and settings files that couldn't be opened, and names that can't be saved as text.
     pub unreadable: Vec<PathBuf>,
     /// Those of them that are folders, and when something was last added or removed there, if that
@@ -41,15 +42,10 @@ struct Found {
 }
 
 impl Found {
-    fn join(mut self, mut other: Found) -> Found {
-        // Append the smaller list to the larger one, so little is copied.
-        if self.entries.len() < other.entries.len() {
-            std::mem::swap(&mut self, &mut other);
-        }
+    fn add(&mut self, mut other: Found) {
         self.entries.append(&mut other.entries);
         self.unreadable.append(&mut other.unreadable);
         self.closed.append(&mut other.closed);
-        self
     }
 
     fn add_closed(&mut self, folder: &Path, error: &io::Error) {
@@ -66,22 +62,39 @@ impl Found {
     }
 }
 
+/// Folders that are left out.
+struct Never {
+    keys: HashSet<String>,
+    /// Where they are, so that only there each name has to be looked up.
+    above: HashSet<String>,
+}
+
 pub fn list_files(places: &Places) -> Files {
-    let never: HashSet<String> = places.never.iter().map(|p| path_key(p)).collect();
-    let mut found = places
+    let never = Never {
+        keys: places.never.iter().map(|path| path_key(path)).collect(),
+        above: places
+            .never
+            .iter()
+            .filter_map(|path| Some(path_key(path.parent()?)))
+            .collect(),
+    };
+    let each: Vec<Found> = places
         .roots
         .par_iter()
         .map(|root| walk(root, &never))
-        .reduce(Found::default, Found::join);
+        .collect();
+    let mut found = Found::default();
+    each.into_iter().for_each(|one| found.add(one));
     found.unreadable.sort();
     Files {
-        entries: found.entries.into_iter().collect(),
+        entries: Listing::new(found.entries),
         unreadable: found.unreadable,
         closed: found.closed.into_iter().collect(),
     }
 }
 
-fn walk(folder: &Path, never: &HashSet<String>) -> Found {
+/// Lists a folder, in order.
+fn walk(folder: &Path, never: &Never) -> Found {
     let mut found = Found::default();
     let items = match fs::read_dir(folder) {
         Ok(items) => items,
@@ -92,7 +105,8 @@ fn walk(folder: &Path, never: &HashSet<String>) -> Found {
             return found;
         }
     };
-    let mut folders = Vec::new();
+    let has_never = never.above.contains(&path_key(folder));
+    let mut here: Vec<(PathBuf, Entry)> = Vec::new();
     for item in items {
         // Something in here can't be seen, so the folder must never be taken for fully known.
         let item = match item {
@@ -109,27 +123,34 @@ fn walk(folder: &Path, never: &HashSet<String>) -> Found {
                 .push(path.to_string_lossy().into_owned().into());
             continue;
         }
-        if never.contains(&path_key(&path)) {
+        if has_never && never.keys.contains(&path_key(&path)) {
             continue;
         }
-        let entry = match describe(&item) {
-            Ok(entry) => entry,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(_) => {
-                found.unreadable.push(path);
-                continue;
-            }
-        };
-        if entry.kind == Kind::Dir {
-            folders.push(path.clone());
+        match describe(&item) {
+            Ok(entry) => here.push((path, entry)),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => found.unreadable.push(path),
         }
-        found.entries.push((path, entry));
     }
-    folders
-        .par_iter()
-        .map(|f| walk(f, never))
-        .reduce(Found::default, Found::join)
-        .join(found)
+    // They only differ in their last part.
+    here.sort_unstable_by(|a, b| a.0.as_os_str().cmp(b.0.as_os_str()));
+    let folders: Vec<&Path> = here
+        .iter()
+        .filter(|(_, entry)| entry.kind == Kind::Dir)
+        .map(|(path, _)| path.as_path())
+        .collect();
+    let inside: Vec<Found> = folders.par_iter().map(|path| walk(path, never)).collect();
+    let count = inside.iter().map(|one| one.entries.len()).sum::<usize>();
+    found.entries.reserve(here.len() + count);
+    let mut inside = inside.into_iter();
+    for item in here {
+        let is_folder = item.1.kind == Kind::Dir;
+        found.entries.push(item);
+        if is_folder {
+            found.add(inside.next().unwrap_or_default());
+        }
+    }
+    found
 }
 
 fn describe(item: &fs::DirEntry) -> io::Result<Entry> {
