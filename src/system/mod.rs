@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+pub mod cron;
 mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
@@ -75,7 +76,7 @@ impl SystemItem {
         match self.kind {
             ItemKind::EnvVar(scope) => scope == Scope::Machine,
             ItemKind::Service => !self.id.starts_with("user:"),
-            ItemKind::ScheduledTask => false,
+            ItemKind::ScheduledTask => cron::line_of(&self.id).is_some_and(|(_, of_root)| of_root),
             ItemKind::Package => !self.id.starts_with("brew:") && !self.id.starts_with("cask:"),
             _ => self.id.to_uppercase().starts_with("HKLM") || self.id.starts_with("/Library"),
         }

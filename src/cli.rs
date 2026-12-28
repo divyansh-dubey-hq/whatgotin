@@ -5,7 +5,7 @@ use crate::hook;
 use crate::library::{self, Tool};
 use crate::open;
 use crate::owns;
-use crate::places::{APP, Places};
+use crate::places::{APP, Places, same_path};
 use crate::receipt::{Receipt, Store};
 use crate::removal;
 use crate::report::{self, print};
@@ -110,6 +110,9 @@ enum Command {
         /// List every file
         #[arg(long)]
         full: bool,
+        /// Print it for an issue or a chat, without your user name
+        #[arg(long, conflicts_with_all = ["full", "json"])]
+        markdown: bool,
         /// Print as JSON, for scripts
         #[arg(long, conflicts_with = "full")]
         json: bool,
@@ -313,10 +316,17 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             library: false,
             json,
         } => list(&store, json)?,
-        Command::Show { name, full, json } => {
+        Command::Show {
+            name,
+            full,
+            markdown,
+            json,
+        } => {
             let receipt = without_passwords(&store.load(&name)?);
             print(&if json {
                 report::json(&receipt)?
+            } else if markdown {
+                report::markdown(&receipt, home)
             } else if full {
                 report::full(&receipt, home)
             } else {
@@ -404,6 +414,12 @@ fn owns(path: &Path, json: bool, store: &Store, places: &Places) -> anyhow::Resu
             let when = report::ago(r.started_ms, now_ms());
             let name = report::clean(&r.name);
             print(&format!("  {name}  {}, {when}\n", how(r)))?;
+            let edits = r.changes.settings.iter();
+            for edit in edits.filter(|edit| same_path(&edit.path, &path)) {
+                for line in report::lines_of(edit) {
+                    print(&format!("    {line}\n"))?;
+                }
+            }
         }
     }
     Ok(if owners.is_empty() && tools.is_empty() {

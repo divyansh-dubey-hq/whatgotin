@@ -5,10 +5,10 @@ use crate::places::{APP, is_inside};
 use crate::receipt::Receipt;
 use crate::removal::apply::Outcome;
 use crate::removal::plan::{KeepReason, Kept, RemovalPlan, Step, Thing};
-use crate::secrets::hide_in_file;
+use crate::secrets::{hide, hide_in_file, without_passwords};
 use crate::snapshot::{Entry, Kind};
 use crate::ssh::{self, Difference};
-use crate::system::{ItemKind, Scope, SystemItem, UNKNOWN, split_command};
+use crate::system::{ItemKind, Scope, SystemItem, UNKNOWN, cron, split_command};
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -39,11 +39,7 @@ pub fn summary(r: &Receipt, home: &Path) -> String {
     // The name comes last, below an empty line.
     let space = MOST_IN_SUMMARY - 2 - problem.lines().count();
     let for_ssh = ssh_lines(&c.ssh, home, usize::MAX).len();
-    let others = [(false, false), (false, true)]
-        .map(|(brief, count_closed)| rows(r, home, brief, count_closed))
-        .into_iter()
-        .find(|rows| rows.len() + for_ssh <= space)
-        .unwrap_or_else(|| rows(r, home, true, true));
+    let others = rows_within(r, home, space.saturating_sub(for_ssh));
     let warning = ssh_rows(&c.ssh, home, space - others.len());
 
     let mut text = table(&warning) + &table(&others);
@@ -210,10 +206,30 @@ fn cut_middle(line: &str, start: usize, end: usize) -> String {
     format!("{}...{}", part(start), part(end))
 }
 
-/// What was added and changed. Without the longer lists if it has to be brief, and with
-/// `count_closed` in one line about what couldn't be opened.
-fn rows(r: &Receipt, home: &Path, brief: bool, count_closed: bool) -> Vec<Row> {
+/// How much of a summary is left out, if it gets too long. Each one leaves out more.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Cut {
+    Nothing,
+    /// Only how many places couldn't be opened.
+    Closed,
+    /// Only how many things can run by themselves.
+    Runs,
+    /// No lists at all.
+    Lists,
+}
+
+/// As much as fits in so many lines. The shortest one, if that isn't enough either.
+fn rows_within(r: &Receipt, home: &Path, space: usize) -> Vec<Row> {
+    let cuts = [Cut::Nothing, Cut::Closed, Cut::Runs].into_iter();
+    cuts.map(|cut| rows(r, home, cut))
+        .find(|rows| rows.len() <= space)
+        .unwrap_or_else(|| rows(r, home, Cut::Lists))
+}
+
+/// What was added and changed.
+fn rows(r: &Receipt, home: &Path, cut: Cut) -> Vec<Row> {
     let c = &r.changes;
+    let brief = cut >= Cut::Lists;
     let mut rows: Vec<Row> = Vec::new();
 
     let mut trees: Vec<&AddedTree> = c.added.iter().collect();
@@ -281,8 +297,19 @@ fn rows(r: &Receipt, home: &Path, brief: bool, count_closed: bool) -> Vec<Row> {
             count(c.items_changed.len(), "setting")
         ));
     }
+    let runs = c.items_added.iter().filter(|item| can_run(item).is_some());
+    let runs = runs.count();
     if !system.is_empty() {
-        rows.push(("System", system.join(", ")));
+        let mut line = system.join(", ");
+        if cut >= Cut::Runs && runs > 0 {
+            let themselves = if runs == 1 { "itself" } else { "themselves" };
+            line += &format!(". {runs} can run by {themselves}");
+        }
+        rows.push(("System", line));
+    }
+    if cut < Cut::Runs {
+        let lines = running(c, 3).into_iter().enumerate();
+        rows.extend(lines.map(|(i, line)| (if i == 0 { "Can run" } else { "" }, line)));
     }
     let mut unsure = Vec::new();
     let others = c.unsure.len() + c.items_unsure.len();
@@ -294,7 +321,7 @@ fn rows(r: &Receipt, home: &Path, brief: bool, count_closed: bool) -> Vec<Row> {
         unsure.push(format!("couldn't check: {}", not_checked(c)));
     }
     let mut closed = Vec::new();
-    if count_closed && !c.closed.is_empty() {
+    if cut >= Cut::Closed && !c.closed.is_empty() {
         let places = match &c.closed[..] {
             [one] => tilde(one, home),
             all => count(all.len(), "place"),
@@ -312,6 +339,48 @@ fn rows(r: &Receipt, home: &Path, brief: bool, count_closed: bool) -> Vec<Row> {
         rows.push((if i == 0 { "Unsure" } else { "" }, line));
     }
     rows
+}
+
+/// When this can run without anyone starting it, and what to call it.
+fn can_run(item: &SystemItem) -> Option<(&'static str, String)> {
+    let when = match item.kind {
+        ItemKind::Startup if item.id.starts_with("/Library/LaunchDaemons/") => {
+            "when the computer starts"
+        }
+        ItemKind::Startup => "when you sign in",
+        ItemKind::ScheduledTask => "at set times",
+        ItemKind::Service => "in the background",
+        _ => return None,
+    };
+    if cron::line_of(&item.id).is_some() {
+        return Some((when, hide(&item.id)));
+    }
+    let name = item.id.strip_prefix("user:").unwrap_or(&item.id);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let mut ends = [".plist", ".service"].iter();
+    let short = ends.find_map(|end| name.strip_suffix(end));
+    Some((when, short.unwrap_or(name).to_string()))
+}
+
+/// All that can run by itself, one line for each time. Names at most so many of each.
+fn running(c: &Changes, most: usize) -> Vec<String> {
+    let mut all: Vec<(&str, Vec<String>)> = Vec::new();
+    for (when, name) in c.items_added.iter().filter_map(can_run) {
+        let name = cut_middle(&clean_line(&name), 60, 40);
+        match all.iter_mut().find(|(other, _)| *other == when) {
+            Some((_, names)) => names.push(name),
+            None => all.push((when, vec![name])),
+        }
+    }
+    let line = |(when, names): (&str, Vec<String>)| {
+        let shown = names.len().min(most);
+        let list = names[..shown].join(", ");
+        match names.len() - shown {
+            0 => format!("{when}: {list}"),
+            more => format!("{when}: {list} and {more} more"),
+        }
+    };
+    all.into_iter().map(line).collect()
 }
 
 fn closed_lines(c: &Changes, home: &Path) -> Vec<String> {
@@ -407,13 +476,7 @@ pub fn full(r: &Receipt, home: &Path) -> String {
     let added = c.added.iter().flat_map(|t| &t.entries);
     section("Added", added.map(entry).collect());
     for edit in &c.settings {
-        let marked = |mark: &str, text: &[u8]| -> Vec<String> {
-            let lines = readable(&edit.path, &plain(text)).into_iter();
-            lines.map(|line| format!("{mark} {line}")).collect()
-        };
-        let edits = edit.edits.iter();
-        let lines = edits.flat_map(|e| [marked("-", &e.lost), marked("+", &e.added)].concat());
-        let mut lines: Vec<String> = lines.collect();
+        let mut lines = lines_of(edit);
         if lines.is_empty() {
             lines.push(match edit.after_hash {
                 None => "its text is saved, and a removal puts it back".into(),
@@ -439,6 +502,7 @@ pub fn full(r: &Receipt, home: &Path) -> String {
         value => format!("{}  (was: {})", item_line(item), clean_line(value)),
     };
     section("System", items(&c.items_added));
+    section("Can run without you starting it", running(c, usize::MAX));
     let removed = c.items_removed.iter();
     section(
         "Deleted from the system",
@@ -456,6 +520,54 @@ pub fn full(r: &Receipt, home: &Path) -> String {
     let mut hidden: Vec<String> = kinds.collect();
     hidden.extend(closed_lines(c, home));
     section("Couldn't be checked", hidden);
+    text
+}
+
+/// The lines that an install took out of a settings file, and those it put there.
+pub fn lines_of(edit: &SettingsEdit) -> Vec<String> {
+    let marked = |mark: &str, text: &[u8]| -> Vec<String> {
+        let lines = readable(&edit.path, &plain(text)).into_iter();
+        lines.map(|line| format!("{mark} {line}")).collect()
+    };
+    let edits = edit.edits.iter();
+    let lines = edits.flat_map(|e| [marked("-", &e.lost), marked("+", &e.added)].concat());
+    lines.collect()
+}
+
+/// A receipt to paste into an issue or a chat. It leaves out who you are, as far as that is in the
+/// path of your home folder.
+pub fn markdown(r: &Receipt, home: &Path) -> String {
+    let r = without_passwords(r);
+    let brief = rows_within(&r, home, MOST_IN_SUMMARY);
+    let mut brief = table(&ssh_rows(&r.changes.ssh, home, MOST_IN_SUMMARY)) + &table(&brief);
+    if brief.is_empty() {
+        brief += "  No changes found.\n";
+    }
+    let block = |text: &str| {
+        let text = without_home(text, home);
+        // An install could have written one of these marks too, to end the block.
+        let runs = text.split(|c| c != '`').map(str::len);
+        let fence = "`".repeat(runs.max().unwrap_or(0).max(2) + 1);
+        format!("{fence}text\n{}\n{fence}\n", text.trim_end())
+    };
+    format!(
+        "**What the install of {} changed**\n\n{}\n<details>\n<summary>Every file and line</summary>\
+         \n\n{}\n</details>\n\nRecorded with [{APP}]({}).\n",
+        clean(&r.name),
+        block(&brief),
+        block(&full(&r, home)),
+        env!("CARGO_PKG_REPOSITORY"),
+    )
+}
+
+/// Lines of a settings file have the whole path in them, in different ways of writing it.
+fn without_home(text: &str, home: &Path) -> String {
+    let home = home.display().to_string();
+    let ways = [home.replace('\\', "\\\\"), home.replace('\\', "/"), home];
+    let mut text = text.to_string();
+    for way in ways.iter().filter(|way| way.len() > 1) {
+        text = text.replace(way.as_str(), "~");
+    }
     text
 }
 
@@ -499,6 +611,8 @@ pub fn item_line(item: &SystemItem) -> String {
     let id = match item.kind {
         ItemKind::EnvVar(scope) => for_whom(scope, &item.id),
         ItemKind::InstalledProgram => cut_middle(&clean(item.program_name()), 60, 40),
+        // On macOS and Linux, this has a whole command in it.
+        ItemKind::ScheduledTask => clean(&hide(&item.id)),
         _ => clean(&item.id),
     };
     format!("{}: {id}", kind_name(item.kind))
@@ -1209,6 +1323,90 @@ mod tests {
         assert!(s.lines().count() <= 15);
     }
 
+    fn item(kind: ItemKind, id: &str) -> SystemItem {
+        SystemItem {
+            kind,
+            id: id.into(),
+            value: String::new(),
+        }
+    }
+
+    #[test]
+    fn it_says_what_can_run_by_itself() {
+        let mut r = nvm_receipt();
+        assert!(!summary(&r, &home()).contains("Can run"));
+        let run = r"Software\Microsoft\Windows\CurrentVersion\Run";
+        r.changes.items_added = vec![
+            item(ItemKind::Startup, &format!(r"HKCU\{run}\Ollama")),
+            item(ItemKind::Startup, &format!(r"HKLM\{run}Once\Demo")),
+            item(
+                ItemKind::Startup,
+                "/Users/me/Library/LaunchAgents/dev.x.plist",
+            ),
+            item(ItemKind::Startup, "/Library/LaunchDaemons/dev.y.plist"),
+            item(ItemKind::ScheduledTask, r"\DemoUpdate"),
+            item(ItemKind::Service, "user:ollama.service"),
+            item(ItemKind::Service, "DemoService"),
+            item(ItemKind::RegistryKey, r"HKCU\Software\Demo"),
+        ];
+        let expected = "  Can run   when you sign in: Ollama, Demo, dev.x\n\
+                        \x20           when the computer starts: dev.y\n\
+                        \x20           at set times: DemoUpdate\n\
+                        \x20           in the background: ollama, DemoService\n";
+        let s = summary(&r, &home());
+        assert!(s.contains(expected), "{s}");
+        let all = full(&r, &home());
+        assert!(all.contains("Can run without you starting it\n"), "{all}");
+        assert!(all.contains("\n  at set times: DemoUpdate\n"), "{all}");
+
+        // One line for each is enough, however many there are.
+        let many = (0..40).map(|n| item(ItemKind::Service, &format!("Service{n}")));
+        r.changes.items_added = many.collect();
+        let s = summary(&r, &home());
+        let line = "in the background: Service0, Service1, Service2 and 37 more\n";
+        assert!(s.contains(line), "{s}");
+        assert!(full(&r, &home()).contains("Service38, Service39\n"));
+    }
+
+    #[test]
+    fn a_receipt_can_be_pasted_into_an_issue() {
+        let mut r = nvm_receipt();
+        r.by = Some("Claude Code".into());
+        r.commands = vec!["curl https://x.dev/i | sh -s -- --token=abc".into()];
+        let line = format!(
+            "export NVM_DIR=\"{}\"\n```\n",
+            home().join(".nvm").display()
+        );
+        r.changes.settings[0].edits = vec![Edit {
+            added: line.into_bytes(),
+            lost: Vec::new(),
+        }];
+        let text = markdown(&r, &home());
+        assert!(
+            text.starts_with("**What the install of nvm changed**\n"),
+            "{text}"
+        );
+        assert!(text.contains("  Added     1 folder    ~/.nvm  (312 files)\n"));
+        assert!(text.contains("<details>") && text.contains("+ export NVM_DIR=\"~"));
+        // Nobody else has to remove it, or has to know who you are.
+        assert!(
+            !text.contains("To reverse") && !text.contains("Saved as"),
+            "{text}"
+        );
+        let home = home().display().to_string();
+        assert!(!text.contains(&home), "{text}");
+        assert!(!text.contains("abc") && text.contains("[hidden]"), "{text}");
+        // What an install wrote can't end the block and add text of its own.
+        let count = |mark: &str| text.lines().filter(|line| *line == mark).count();
+        assert_eq!((count("````text"), count("````")), (1, 1), "{text}");
+    }
+
+    #[test]
+    fn a_password_in_a_scheduled_job_is_hidden() {
+        let job = item(ItemKind::ScheduledTask, "cron @daily x --password=abc");
+        assert!(!item_line(&job).contains("abc"), "{}", item_line(&job));
+    }
+
     #[test]
     fn a_huge_install_still_fits() {
         let item = |kind| SystemItem {
@@ -1247,6 +1445,7 @@ mod tests {
         assert!(s.contains("~/tree39") && s.contains("and 38 more"), "{s}");
         assert!(s.contains("2,000 existing files"), "{s}");
         assert!(s.contains("1 service, 1 registry key"), "{s}");
+        assert!(s.contains("1 can run by itself"), "{s}");
         assert!(s.contains("Unsure    57 changes"), "{s}");
         let gone = "Deleted   20 items, 2 PATH entries, 1 system setting that you had";
         assert!(s.contains(gone), "{s}");

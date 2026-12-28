@@ -61,6 +61,10 @@ impl Receipt {
         let items = items.chain(&mut changes.items_unsure);
         for item in items.chain(&mut changes.items_removed) {
             item.value = hide_value(item, &item.value);
+            // A job of cron has its whole command in the name.
+            if item.kind == ItemKind::ScheduledTask {
+                item.id = hide(&item.id);
+            }
         }
         shown
     }

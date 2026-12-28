@@ -68,6 +68,34 @@ fn problems_are_explained() {
 }
 
 #[test]
+fn owns_names_the_lines_that_an_install_wrote() {
+    let pc = Pc::new();
+    pc.write("home/.bashrc", "mine\n");
+    let install = pc.installer("install", &[], &["export DEMO=1"], 0, 0);
+    let run = pc.tool(&["run", "--name", "demo", &install]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    let owns = pc.tool(&["owns", "~/.bashrc"]);
+    assert_eq!(owns.code, 0, "{}", owns.err);
+    assert!(owns.out.contains("demo  edited"), "{}", owns.out);
+    assert!(owns.out.contains("    + export DEMO=1\n"), "{}", owns.out);
+    assert!(!owns.out.contains("mine"), "{}", owns.out);
+}
+
+#[test]
+fn a_receipt_can_be_shared() {
+    let pc = Pc::new();
+    let run = pc.installer("install", &["home/.demo/app"], &[], 0, 0);
+    assert_eq!(pc.tool(&["run", "--name", "demo", &run]).code, 0);
+    let shared = pc.tool(&["show", "demo", "--markdown"]);
+    assert_eq!(shared.code, 0, "{}", shared.err);
+    assert!(shared.out.contains("What the install of demo changed"));
+    assert!(shared.out.contains("~/.demo"), "{}", shared.out);
+    for other in ["--json", "--full"] {
+        assert_eq!(pc.tool(&["show", "demo", "--markdown", other]).code, 1);
+    }
+}
+
+#[test]
 fn owns_names_the_install() {
     let pc = Pc::new();
     let install = pc.installer("install", &["home/.demo/app"], &[], 0, 0);

@@ -677,6 +677,11 @@ fn plan_system(receipt: &Receipt, now: &Snapshot, others: &[Receipt], plan: &mut
         }
         // What this computer says now, not what the receipt says.
         let Some(real) = current.get(&id(item)) else {
+            // Only an administrator can look, so it may well be there. This makes the removal ask
+            // for admin rights, instead of saying that all is gone.
+            if item.kind == ItemKind::ScheduledTask && item.needs_admin() && !now.admin {
+                plan.steps.push(Step::RemoveItem(item.clone()));
+            }
             continue;
         };
         let thing = Thing::Item((*real).clone());
@@ -842,6 +847,31 @@ mod tests {
                 pc.write(&format!("home/.nvm/{file}"), "12345");
             }
         })
+    }
+
+    #[test]
+    fn a_job_of_the_administrator_is_not_called_gone() {
+        let pc = Pc::new();
+        let mut receipt = pc.install("demo", || pc.write("home/.demo/x", "1"));
+        let job = SystemItem {
+            kind: ItemKind::ScheduledTask,
+            id: "root's cron @daily /opt/demo/x".into(),
+            value: "/opt/demo/x".into(),
+        };
+        receipt.changes.items_added = vec![job.clone()];
+        let mut now = pc.take();
+        now.admin = false;
+        let step = Step::RemoveItem(job.clone());
+        let has_step = |now: &Snapshot| {
+            let plan = plan(&receipt, now, &[], &pc.places, &[]);
+            (plan.steps.contains(&step), plan.needs_admin(&pc.places))
+        };
+        assert_eq!(has_step(&now), (true, true));
+        // An administrator sees that it isn't there.
+        now.admin = true;
+        assert_eq!(has_step(&now), (false, false));
+        now.system.items.insert(job);
+        assert_eq!(has_step(&now), (true, true));
     }
 
     #[test]
