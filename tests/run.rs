@@ -380,8 +380,8 @@ fn ctrl_c_still_saves_an_incomplete_receipt() {
         started.elapsed().as_secs() < 20,
         "the installer wasn't stopped"
     );
-    assert!(!receipt(&pc, "demo").complete, "{}", run.err);
     assert!(run.err.contains("interrupted"), "{}", run.err);
+    assert!(!receipt(&pc, "demo").complete, "{}", run.err);
     assert_ne!(run.code, 0);
 }
 

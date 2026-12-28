@@ -427,8 +427,6 @@ Smaller known problems:
 - On Windows and macOS, `readme` and `README` in the same folder count as one file, even where the
   system keeps them apart.
 - `finish` always marks a receipt as complete, even if you had stopped the install with Ctrl+C.
-- On macOS and Linux, Ctrl+C can stop `whatgotin` together with the installer. Run `finish` to save the
-  receipt.
 - If an installer replaces a linked `.zshrc` with a normal file, `remove` brings back the text but not
   the link.
 - A power cut during an install can leave an empty record, which `finish` can't use.

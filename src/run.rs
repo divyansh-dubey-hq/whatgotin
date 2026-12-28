@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CommandLine {
@@ -419,6 +419,16 @@ pub fn time_each_step(places: &Places, system: &dyn System) -> anyhow::Result<St
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// Ctrl+C goes to the installer and to us, and we may hear of it last. If we took that for a new one,
+/// it would end us without a receipt. So if an installer failed, this gives the news a moment.
+fn listen_for_ctrl_c(failed: bool, heard: &AtomicBool) {
+    const A_MOMENT: Duration = Duration::from_secs(1);
+    let begin = Instant::now();
+    while failed && !heard.load(SeqCst) && begin.elapsed() < A_MOMENT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Ctrl+C reaches the installer too. We stay alive to write down what it did until then.
 fn run_installer(installer: &mut Command, will_ask: bool) -> std::io::Result<ExitStatus> {
     static ONCE: Once = Once::new();
@@ -435,6 +445,7 @@ fn run_installer(installer: &mut Command, will_ask: bool) -> std::io::Result<Exi
     #[cfg(windows)]
     let group = crate::group::Group::new();
     let status = installer.status();
+    listen_for_ctrl_c(status.as_ref().is_ok_and(|s| !s.success()), &INTERRUPTED);
     #[cfg(windows)]
     if let (Some(group), true, false) = (group, status.is_ok(), will_ask)
         && !group.wait_for_the_rest("install", || INTERRUPTED.load(SeqCst))
@@ -811,6 +822,30 @@ mod tests {
 
     fn shell(line: &str) -> CommandLine {
         CommandLine::Shell(line.into())
+    }
+
+    #[test]
+    fn ctrl_c_counts_even_if_the_installer_is_gone_before_we_hear_of_it() {
+        let heard = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                heard.store(true, SeqCst);
+            });
+            listen_for_ctrl_c(true, &heard);
+            assert!(heard.load(SeqCst));
+        });
+    }
+
+    #[test]
+    fn an_install_without_ctrl_c_goes_on_soon() {
+        let heard = AtomicBool::new(false);
+        let begin = Instant::now();
+        listen_for_ctrl_c(false, &heard);
+        assert!(begin.elapsed() < Duration::from_millis(500));
+        // This one failed by itself.
+        listen_for_ctrl_c(true, &heard);
+        assert!(begin.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
