@@ -179,3 +179,9 @@ footer a { display: inline-flex; align-items: center; min-height: 44px; }
   html { scroll-behavior: auto; }
   *, ::before, ::after { animation: none !important; transition: none !important; }
 }
+
+/* Very small phones. */
+@media (max-width: 350px) {
+  .links { gap: 10px; }
+  .links .pill { padding: 0 14px; white-space: nowrap; }
+}

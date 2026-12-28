@@ -4,7 +4,8 @@
 .story .pill:hover, .answers .button:hover { background: var(--amber); color: var(--ink); }
 .story :focus-visible, .answers :focus-visible { outline-color: var(--amber); }
 .story h1, .story h2 { font-size: clamp(42px, min(5.4vw, 10vh), 84px); line-height: 1; }
-.story h1 { font-size: clamp(54px, min(7.4vw, 13vh), 116px); line-height: 0.95; max-width: 8ch; }
+.story h1 { font-size: clamp(47px, min(6.4vw, 11.5vh), 100px); line-height: 0.97; max-width: none; }
+.story h1 span { display: block; max-width: 6.3em; }
 .story h2 { max-width: 12ch; }
 .say p { max-width: 34ch; margin-top: 20px; }
 .says { position: relative; padding: 40px var(--side); }
