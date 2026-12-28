@@ -58,4 +58,3 @@ winreg = "0.56"
 [dev-dependencies]
 assert_cmd = "2.2"
 tempfile = "3"
-toml = "1.2.3"

@@ -737,7 +737,7 @@ fn for_whom(scope: Scope, name: &str) -> String {
     clean(name) + all
 }
 
-pub fn item_line(item: &SystemItem) -> String {
+fn item_line(item: &SystemItem) -> String {
     let id = match item.kind {
         ItemKind::EnvVar(scope) => for_whom(scope, &item.id),
         ItemKind::InstalledProgram => cut_middle(&clean(item.program_name()), 60, 40),

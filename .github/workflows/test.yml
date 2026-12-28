@@ -35,9 +35,7 @@ jobs:
               # Nothing here ends up in the program or its tests. All else is tested, also what is new.
               "" | README.md | CHANGELOG.md | CONTRIBUTING.md | SECURITY.md) ;;
               LICENSE-MIT | LICENSE-APACHE | .gitignore) ;;
-              .github/workflows/release.yml | .github/workflows/leftovers.yml) ;;
-              .github/leftovers.py | .github/leftovers.sh | leftovers/README.md) ;;
-              site/* | .github/workflows/page.yml) ;;
+              site/* | .github/workflows/page.yml | .github/workflows/release.yml) ;;
               *) code=true && echo "Needs tests: $file" ;;
             esac
           done <<< "$files"
