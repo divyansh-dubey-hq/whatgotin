@@ -2,6 +2,8 @@
 
 **Your AI assistant says: "Just run this command." So you do. But what did it change on your computer?**
 
+![An install runs behind whatgotin. A receipt comes out: three files in ~/.bun and seven new lines in ~/.zshrc. Then "whatgotin remove bun" crosses all of it out and stamps it REMOVED.](site/demo.gif)
+
 Put `whatgotin` in front of the command. It records the install, shows you the files, shell profiles,
 PATH entries and services that came with it, and can reverse it:
 
