@@ -223,6 +223,9 @@ the question, so nothing changes, and it says so.
 To install something on this computer, always use: whatgotin run --name <tool> "<install command>"
 ```
 
+Automatic receipts for Codex and Antigravity are planned next. Both can start a program before and after each
+command too.
+
 ## Commands
 
 The saved record of an install is called a receipt.

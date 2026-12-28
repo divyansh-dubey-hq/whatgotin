@@ -23,6 +23,7 @@
 <link rel="preload" href="fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script src="stream.js" type="module"></script>
+<script src="agent.js" type="module"></script>
 <script src="chat.js" type="module"></script>
 <script src="compare.js" type="module"></script>
 <script src="copy.js" type="module"></script>
@@ -76,6 +77,47 @@
 </header>
 
 <main>
+<section class="band" id="agent">
+<div class="inner">
+<div class="two">
+<h2>The agent installs. You get the receipt.</h2>
+<div class="switch">
+<p>Switch it on once. From then on, whatgotin records what Claude Code installs on your computer. All its other commands go by without notice.</p>
+<p class="command"><strong>whatgotin auto on</strong></p>
+<p>Codex and Antigravity are next. Until then, <strong>whatgotin run</strong> works with any agent.</p>
+</div>
+</div>
+<div class="scene" id="scene">
+<canvas id="agent-dots" role="img" aria-label="An agent, drawn as a ball of dots, sends out commands. Most of them pass whatgotin without notice. When one is an install, whatgotin looks at the files before and after it, and a receipt comes out."></canvas>
+<div class="out on" id="agent-out">
+<div class="paper" id="agent-paper">
+<div class="head">
+<p class="shop">whatgotin</p>
+<p id="agent-for">Receipt for uv, on Windows</p>
+</div>
+<div class="rows" id="agent-rows">
+<p><span>~\.local\bin\uv.exe</span></p>
+<p><span>~\.local\bin\uvx.exe</span></p>
+<p><span>~\.local\bin\uvw.exe</span></p>
+<p><span>AppData\Local\uv</span></p>
+<p><span>PATH: ~\.local\bin</span></p>
+</div>
+<div class="end"><p>To reverse all of this:</p><p><strong>whatgotin remove <span id="agent-tool">uv</span></strong></p></div>
+</div>
+</div>
+</div>
+<div class="jobs" id="jobs" hidden>
+<p id="jobs-name">Give it something to do:</p>
+<div role="group" aria-labelledby="jobs-name">
+<button type="button" aria-pressed="false">Install uv</button>
+<button type="button" aria-pressed="false">Run the tests</button>
+<button type="button" aria-pressed="false">Run setup.ps1</button>
+</div>
+<p class="result" id="agent-said"></p>
+</div>
+</div>
+</section>
+
 <section class="band" id="why">
 <div class="inner two">
 <div>
@@ -117,7 +159,7 @@
 <ul>
 <li><strong>It isn’t a virus scanner.</strong> It runs the command and then shows you what happened. An installer that wants to hide something from it can.</li>
 <li><strong>It can’t bring back everything.</strong> What an install overwrote or deleted is gone, except for shell profiles and a few other small settings files. Some programs have their own uninstaller, and that may delete files for good. You see its command first.</li>
-<li><strong>It doesn’t see everything.</strong> It compares your home folder and the usual places for programs and settings. What a tool puts elsewhere, or creates later while you use it, isn’t on the receipt.</li>
+<li><strong>It doesn’t see everything.</strong> It compares your home folder, the usual places for programs and settings, and your other built-in drives. What a tool creates later, while you use it, isn’t on the receipt.</li>
 <li><strong>It has to be there first.</strong> It only knows the installs that it has recorded, so it can’t take back a tool that you had before.</li>
 </ul>
 </div>
