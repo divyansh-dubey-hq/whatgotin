@@ -1,7 +1,7 @@
 //! What Claude Code tells us before and after its commands. Nothing in here may stand in its way: we
 //! never answer whether a command may run, never change one, and when something fails we only say so.
 use crate::installs::{Language, Reach, look_at};
-use crate::open::{self, Install, News};
+use crate::open::{self, Install, News, Told};
 use crate::places::{APP, Places};
 use crate::receipt::{Receipt, Store};
 use crate::report;
@@ -31,8 +31,8 @@ struct Event {
     error: Option<String>,
     #[serde(default)]
     tool_calls: Vec<Value>,
-    #[serde(default)]
-    background_tasks: Vec<Value>,
+    /// Left out if Claude Code can't tell.
+    background_tasks: Option<Vec<Value>>,
 }
 
 /// Returns what to say, if anything. `system` is only asked for if it is needed, because this is
@@ -54,7 +54,12 @@ pub fn claude(
     }
     let told = open::tell(&news(&event)?, places, &*system(), store);
     match told {
-        Ok(receipt) => Some(about(&receipt?, &event.hook_event_name, places)),
+        Ok(Told::Nothing) => None,
+        Ok(Told::Waits) => Some(json!({ "systemMessage": format!(
+            "{APP}: this install shares a receipt with one in another session, and that one isn't \
+             done yet. If that session is gone, save the receipt with: {APP} finish"
+        ) })),
+        Ok(Told::Saved(receipt)) => Some(about(&receipt, &event.hook_event_name, places)),
         Err(error) => Some(json!({ "systemMessage": format!(
             "{APP}: the receipt couldn't be saved: {}\nTry it again with: {APP} finish",
             report::error(&error)
@@ -131,12 +136,17 @@ fn news(event: &Event) -> Option<News> {
             }
         }
         "Stop" => {
-            let tasks = || event.background_tasks.iter();
-            let lines = tasks().filter_map(|task| task["command"].as_str());
+            let tasks = event.background_tasks.as_ref();
+            let lines = |tasks: &Vec<Value>| {
+                let lines = tasks.iter().filter_map(|task| task["command"].as_str());
+                lines.map(open::beginning).collect()
+            };
+            let has_helper =
+                |tasks: &Vec<Value>| tasks.iter().any(|task| task["type"] == "subagent");
             News::Pause {
                 session,
-                running: lines.map(open::beginning).collect(),
-                helpers_run: tasks().any(|task| task["type"] == "subagent"),
+                running: tasks.map(lines),
+                helpers_run: tasks.is_none_or(has_helper),
             }
         }
         "UserPromptSubmit" => News::Prompt {

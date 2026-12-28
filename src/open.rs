@@ -19,6 +19,9 @@ const PATIENCE: Duration = Duration::from_secs(90);
 /// An agent that crashed never says that its commands are done. No command takes this long, also if it
 /// has to wait for your permission first.
 const LONG_AGO_MS: i64 = 2 * 60 * 60 * 1000;
+/// Each try is a look at the whole computer, and this is asked after every command of an agent. The
+/// second one is for when we were stopped during the first.
+const MOST_TRIES: u8 = 2;
 /// What `start` leaves, until `stop`.
 const YOURS: &str = "start";
 
@@ -53,15 +56,23 @@ pub enum News {
         session: String,
         prompt: Option<String>,
     },
-    /// The agent has nothing more to do, except for what still runs in the background.
+    /// The agent has nothing more to do, except for what still runs in the background, if it knows.
     Pause {
         session: String,
-        running: Vec<String>,
+        running: Option<Vec<String>>,
         helpers_run: bool,
     },
     End {
         session: String,
     },
+}
+
+/// What there is to say about it.
+pub enum Told {
+    Nothing,
+    /// The last install of this session is done, but one of another session isn't.
+    Waits,
+    Saved(Box<Receipt>),
 }
 
 /// How a command begins, without passwords. Long ones are cut by the agent too.
@@ -111,7 +122,13 @@ pub fn begin(
         open.cut_off(is_over);
         if open.running.is_empty() {
             let (_, before) = pending.load()?;
-            earlier = close(&pending, started, before, places, system, store)?;
+            earlier =
+                close(&pending, started, before, places, system, store).with_context(|| {
+                    format!(
+                        "the receipt of an earlier one couldn't be saved. Try it again with: {APP} \
+                     finish, or throw that record away with: {APP} finish --discard"
+                    )
+                })?;
         } else {
             open.commands.push(command);
             open.running.push(running);
@@ -121,10 +138,9 @@ pub fn begin(
                 let places = without(&open.skip, places);
                 let (_, mut before) = pending.load()?;
                 before.files = list_files(&places);
-                pending.save(&started, &before)?;
-            } else {
-                pending.save_started(&started)?;
+                pending.save_before(&before)?;
             }
+            pending.save_started(&started)?;
             return Ok(None);
         }
     }
@@ -136,6 +152,7 @@ pub fn begin(
         running: vec![running],
         exit_code: None,
         is_cut_off: false,
+        tries: 0,
     };
     look(open, Options::default(), &pending, places, system)?;
     Ok(earlier)
@@ -178,6 +195,7 @@ pub fn start(
         }],
         exit_code: None,
         is_cut_off: false,
+        tries: 0,
     };
     look(open, options, &pending, places, system)
 }
@@ -227,39 +245,56 @@ pub fn tell(
     places: &Places,
     system: &dyn System,
     store: &Store,
-) -> anyhow::Result<Option<Receipt>> {
+) -> anyhow::Result<Told> {
     // An agent has nothing to do with this one.
     if is_ours(store) {
-        return Ok(None);
+        return Ok(Told::Nothing);
     }
     let pending = Pending::lock_within(PATIENCE, store)?;
-    if !pending.exists() || pending.discard_if_saved(store)?.is_some() {
-        return Ok(None);
+    if !pending.exists() {
+        return Ok(Told::Nothing);
     }
     let mut started = pending.started()?;
     let Some(open) = started.open.as_mut() else {
-        return Ok(None);
+        return Ok(Told::Nothing);
     };
     let count = open.running.len();
-    open.hear(news);
-    // We could have been stopped the last time, before the receipt was saved.
-    let is_over = open.running.is_empty();
-    if is_over && open.commands.is_empty() && open.by.is_some() {
+    let waits = open.hear(news) && open.by.is_some();
+    if !open.running.is_empty() {
+        if open.running.len() < count || matches!(news, News::Done { .. }) {
+            pending.save_started(&started)?;
+        }
+        return Ok(if waits { Told::Waits } else { Told::Nothing });
+    }
+    if open.commands.is_empty() && open.by.is_some() {
         pending.discard()?;
-        return Ok(None);
+        return Ok(Told::Nothing);
     }
-    if is_over || open.running.len() < count || matches!(news, News::Done { .. }) {
-        pending.save_started(&started)?;
+    if open.tries >= MOST_TRIES {
+        return Ok(Told::Nothing);
     }
-    if !is_over {
-        return Ok(None);
+    open.tries += 1;
+    pending.save_started(&started)?;
+    let save = || {
+        // We could have been stopped the last time, after it was saved.
+        if pending.discard_if_saved(store)?.is_some() {
+            return Ok(None);
+        }
+        let (started, before) = pending.load()?;
+        close(&pending, started, before, places, system, store)
+    };
+    let saved = save();
+    if saved.is_err() {
+        // You hear about it once. The next install tries it again, or you do.
+        let _ = pending.give_up();
     }
-    let (_, before) = pending.load()?;
-    close(&pending, started, before, places, system, store)
+    Ok(saved?.map_or(Told::Nothing, |receipt| Told::Saved(Box::new(receipt))))
 }
 
 impl Open {
-    fn hear(&mut self, news: &News) {
+    /// Returns whether a session is done with its installs, and only those of others are left.
+    fn hear(&mut self, news: &News) -> bool {
+        let mut done = None;
         match news {
             News::Done {
                 id,
@@ -268,12 +303,12 @@ impl Open {
                 is_cut_off,
             } => {
                 let Some(at) = self.running.iter().position(|running| running.id == *id) else {
-                    return;
+                    return false;
                 };
                 if *in_background {
                     self.running[at].in_background = true;
                 } else {
-                    self.running.remove(at);
+                    done = Some(self.running.remove(at).session);
                     self.exit_code = *exit_code;
                     self.is_cut_off |= is_cut_off;
                 }
@@ -301,9 +336,12 @@ impl Open {
                 helpers_run,
             } => {
                 let is_its = |command: &Running| command.session == *session;
-                self.running.retain(|command| {
-                    !(is_its(command) && command.in_background) || running.contains(&command.start)
-                });
+                if let Some(running) = running {
+                    self.running.retain(|command| {
+                        let is_there = running.contains(&command.start);
+                        !(is_its(command) && command.in_background) || is_there
+                    });
+                }
                 self.cut_off(|command| {
                     let has_helper = command.by_helper && *helpers_run;
                     is_its(command) && !command.in_background && !has_helper
@@ -312,6 +350,7 @@ impl Open {
             News::End { session } => self.cut_off(|running| running.session == *session),
         }
         self.cut_off(is_forgotten);
+        done.is_some_and(|done| self.running.iter().all(|running| running.session != done))
     }
 
     /// Forgets the commands that will never say that they are done.
@@ -344,7 +383,12 @@ pub fn close(
         .context("this is not such a recording")?;
     let places = without(&open.skip, places);
     let (exit_code, is_whole) = (open.exit_code, !open.is_cut_off);
-    let after = look_again(&before, &places, system, open.reach)?;
+    // Not what was planned, but what was really looked at. Otherwise all your files would be new.
+    let reach = match before.files.entries.is_empty() {
+        true => Reach::Settings,
+        false => Reach::Everything,
+    };
+    let after = look_again(&before, &places, system, reach)?;
     save_receipt(
         pending, started, before, after, exit_code, is_whole, &places, store,
     )

@@ -66,6 +66,9 @@ pub struct Open {
     pub exit_code: Option<i32>,
     /// Whether one of them never said that it is done.
     pub is_cut_off: bool,
+    /// How often we have tried to save the receipt.
+    #[serde(default)]
+    pub tries: u8,
 }
 
 /// One command, without passwords.
@@ -145,6 +148,12 @@ impl Pending<'_> {
         folder.write_whole("before", &before.to_bytes()?)
     }
 
+    /// Only the first look, after more was added to it.
+    pub fn save_before(&self, before: &Snapshot) -> anyhow::Result<()> {
+        let folder = self.store.hold()?.folder("pending")?;
+        folder.write_whole("before", &before.to_bytes()?)
+    }
+
     /// Only what is known about the commands. The first look stays.
     pub fn save_started(&self, started: &Started) -> anyhow::Result<()> {
         let folder = self.store.hold()?.folder("pending")?;
@@ -168,6 +177,15 @@ impl Pending<'_> {
     pub fn started(&self) -> anyhow::Result<Started> {
         let text = fs::read(self.dir.join("started.json"))?;
         Ok(serde_json::from_slice(&text)?)
+    }
+
+    /// An agent's next commands leave it alone.
+    pub fn give_up(&self) -> anyhow::Result<()> {
+        let mut started = self.started()?;
+        if let Some(open) = &mut started.open {
+            open.tries = u8::MAX;
+        }
+        self.save_started(&started)
     }
 
     /// If we were stopped after saving the receipt, all that is left to do is to throw this away.

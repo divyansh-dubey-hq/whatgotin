@@ -22,6 +22,16 @@ pub enum Language {
     PowerShell,
 }
 
+impl Language {
+    /// Takes the meaning from the next letter.
+    fn escape(self) -> char {
+        match self {
+            Language::Shell => '\\',
+            Language::PowerShell => '`',
+        }
+    }
+}
+
 /// What a line may do outside of the folder that it runs in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
@@ -34,7 +44,11 @@ pub fn look_at(line: &str, language: Language) -> Found {
     let commands = parse(line, language, 0);
     let mut about = Vec::new();
     // It records by itself, and two recordings at a time don't work.
-    let is_ours = commands.iter().any(|command| command.program() == APP);
+    let records = ["run", "start", "stop", "finish"];
+    let is_ours = commands.iter().any(|command| {
+        let first = command.arguments().first().copied();
+        command.program() == APP && first.is_some_and(|word| records.contains(&word))
+    });
     let reach = match is_ours {
         true => Reach::Nothing,
         false => of(&commands, language, 0, &mut about),
@@ -64,7 +78,7 @@ struct Command {
 /// These only start the command that comes after them.
 const BEFORE_OTHERS: &[&str] = &[
     "!", "&", ".", "{", "builtin", "command", "do", "doas", "else", "env", "exec", "if", "nice",
-    "nohup", "sudo", "then", "time", "until", "while", "xargs",
+    "nohup", "sudo", "then", "time", "timeout", "until", "while", "xargs",
 ];
 /// What they run is in a container or on another computer.
 const ELSEWHERE: &[&str] = &[
@@ -82,6 +96,7 @@ const ELSEWHERE: &[&str] = &[
 ];
 const SHELLS: &[&str] = &[
     "bash",
+    "cmd",
     "dash",
     "fish",
     "ksh",
@@ -115,11 +130,42 @@ const PROFILES: &[&str] = &[
     "env.nu",
 ];
 
+/// Options of those that start other commands, if a word of their own follows.
+fn takes_a_word(program: &str, option: &str) -> bool {
+    let options: &[&str] = match program {
+        "sudo" => &["-C", "-D", "-R", "-T", "-U", "-g", "-p", "-r", "-t", "-u"],
+        "doas" | "env" => &["-C", "-u"],
+        "nice" => &["-n"],
+        "timeout" => &["-k", "-s"],
+        "time" => &["-f", "-o"],
+        "xargs" => &["-E", "-I", "-L", "-P", "-a", "-d", "-n", "-s"],
+        "exec" => &["-a"],
+        _ => &[],
+    };
+    options.contains(&option)
+}
+
+/// The same for package managers, as in `apt-get -o A=1 install`.
+const OPTIONS_WITH_A_WORD: &[&str] = &[
+    "--config",
+    "--cwd",
+    "--dir",
+    "--option",
+    "--prefix",
+    "--root",
+    "--target",
+    "--target-release",
+    "-C",
+    "-c",
+    "-o",
+    "-t",
+];
+
 impl Command {
     /// The words without `sudo`, `A=1` and the like in front.
     fn real(&self) -> &[String] {
         let mut words = &self.words[..];
-        let mut after = "";
+        let mut after = String::new();
         while let Some((first, rest)) = words.split_first() {
             let name = name_of(first);
             let is_setting = first.split_once('=').is_some_and(|(name, _)| {
@@ -128,16 +174,12 @@ impl Command {
             // `sudo -u me` and `timeout 60` have words of their own.
             let is_option = !after.is_empty() && first.starts_with('-');
             let is_number = after == "timeout" && first.starts_with(|c: char| c.is_ascii_digit());
-            if BEFORE_OTHERS.contains(&name.as_str()) || name == "timeout" {
-                after = if name == "timeout" { "timeout" } else { "sudo" };
+            if BEFORE_OTHERS.contains(&name.as_str()) {
+                after = name;
                 words = rest;
             } else if is_option {
-                let has_value = ["-u", "-g", "-n", "-s", "-k"].contains(&first.as_str());
-                words = if has_value && rest.len() > 1 {
-                    &rest[1..]
-                } else {
-                    rest
-                };
+                let has_word = takes_a_word(&after, first) && rest.len() > 1;
+                words = if has_word { &rest[1..] } else { rest };
             } else if is_setting || is_number {
                 words = rest;
             } else {
@@ -147,11 +189,14 @@ impl Command {
         words
     }
 
-    /// `/usr/bin/NPM.cmd` is `npm`.
+    /// `/usr/bin/NPM.cmd` is `npm`, and `pip3.12` is `pip`.
     fn program(&self) -> String {
-        self.real()
-            .first()
-            .map_or(String::new(), |word| name_of(word))
+        let name = self.real().first().map(|word| name_of(word));
+        let name = name.unwrap_or_default();
+        match name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.') {
+            bare @ ("pip" | "python") => bare.to_string(),
+            _ => name,
+        }
     }
 
     fn text(&self) -> String {
@@ -160,6 +205,56 @@ impl Command {
 
     fn arguments(&self) -> Vec<&str> {
         self.real().iter().skip(1).map(String::as_str).collect()
+    }
+
+    /// The files that a download goes into.
+    fn saves_to(&self) -> Vec<&str> {
+        let program = self.program();
+        if !DOWNLOADERS.contains(&program.as_str()) {
+            return Vec::new();
+        }
+        let arguments = self.arguments();
+        let is_file = |option: &str| {
+            let is_short = option.starts_with('-') && !option.starts_with("--");
+            let letter = if program == "wget" { 'O' } else { 'o' };
+            ["curl", "wget"].contains(&program.as_str()) && is_short && option.ends_with(letter)
+                || ["--output", "--output-document"].contains(&option)
+                || option.eq_ignore_ascii_case("-outfile")
+        };
+        let next = arguments.windows(2).filter(|pair| is_file(pair[0]));
+        let mut files: Vec<&str> = next.map(|pair| pair[1]).collect();
+        let joined = arguments.iter().filter_map(|word| word.split_once('='));
+        files.extend(
+            joined
+                .filter(|(name, _)| is_file(name))
+                .map(|(_, file)| file),
+        );
+        files.extend(self.writes_to.iter().map(String::as_str));
+        if files.is_empty() {
+            // Then the address says what the file is called, if there is one at all.
+            let addresses = arguments.iter().filter(|word| word.contains("://"));
+            files.extend(addresses.filter_map(|word| word.split('?').next()));
+        }
+        files
+    }
+
+    /// Whether this runs a file with one of these names.
+    fn runs_one_of(&self, names: &[String]) -> bool {
+        let is_one = |word: &str| names.contains(&name_of(word));
+        let program = self.program();
+        let runs_files = [
+            "node",
+            "perl",
+            "python",
+            "ruby",
+            "saps",
+            "source",
+            "start",
+            "start-process",
+        ];
+        self.real().first().is_some_and(|word| is_one(word))
+            || (SHELLS.contains(&&*program) || runs_files.contains(&&*program))
+                && self.arguments().iter().any(|word| is_one(word))
     }
 
     fn is_download(&self, language: Language, depth: usize) -> bool {
@@ -194,24 +289,30 @@ fn of(commands: &[Command], language: Language, depth: usize, about: &mut Vec<St
     let mut most = Reach::Nothing;
     let mut download_before = false;
     let mut downloads = Vec::new();
+    // Files from the web, and the command that got them.
+    let mut saved: Vec<(Vec<String>, String)> = Vec::new();
     let mut in_own_python = false;
     for command in commands {
         if !command.is_piped {
             download_before = false;
             downloads.clear();
         }
-        let is_script = download_before && runs_its_input(command);
-        let found = match is_script {
-            true => {
-                about.append(&mut downloads);
-                Reach::Everything
-            }
-            false => {
-                let in_own_python = in_own_python || is_of_project(command);
-                of_one(command, language, in_own_python, depth, about)
-            }
+        let from_web = saved.iter().find(|(names, _)| command.runs_one_of(names));
+        let found = if download_before && runs_its_input(command) {
+            about.append(&mut downloads);
+            Reach::Everything
+        } else if let Some((_, download)) = from_web {
+            about.extend([download.clone(), command.text()]);
+            Reach::Everything
+        } else {
+            let in_own_python = in_own_python || is_of_project(command);
+            of_one(command, language, in_own_python, depth, about)
         };
         most = most.max(found);
+        let files = command.saves_to();
+        if !files.is_empty() {
+            saved.push((files.into_iter().map(name_of).collect(), command.text()));
+        }
         if command.is_download(language, depth) {
             download_before = true;
             downloads.push(command.text());
@@ -281,15 +382,25 @@ fn of_one(
         }
         if depth < DEEPEST {
             let inner = match program.as_str() {
-                "powershell" | "pwsh" | "iex" | "invoke-expression" => Language::PowerShell,
+                // In `cmd`, a `\\` is only part of a path too.
+                "powershell" | "pwsh" | "iex" | "invoke-expression" | "cmd" => Language::PowerShell,
                 _ => Language::Shell,
             };
-            let texts = arguments
+            // These take all that follows, with or without quotes.
+            let starts = ["/c", "/k", "//c", "//k", "-c", "-command"];
+            let start = arguments
                 .iter()
-                .filter(|word| word.contains(' '))
-                .map(|w| w.to_string());
-            for text in texts.chain(command.typed.iter().cloned()) {
-                let commands = parse(&text, inner, depth + 1);
+                .position(|word| starts.contains(&word.to_lowercase().as_str()));
+            let is_windows = ["cmd", "powershell", "pwsh"].contains(&program.as_str());
+            let texts: Vec<String> = match start.filter(|_| is_windows) {
+                Some(at) => vec![arguments[at + 1..].join(" ")],
+                None => {
+                    let texts = arguments.iter().filter(|word| word.contains(' '));
+                    texts.map(|word| word.to_string()).collect()
+                }
+            };
+            for text in texts.iter().chain(&command.typed) {
+                let commands = parse(text, inner, depth + 1);
                 most = most.max(of(&commands, inner, depth + 1, about));
             }
         }
@@ -302,7 +413,10 @@ fn of_one(
         .real()
         .first()
         .is_some_and(|word| is_installer(word));
-    if is_program || installs(&program, &arguments, in_own_python) {
+    if is_program
+        || installs(&program, &arguments, in_own_python)
+        || puts_in_place(&program, &arguments, command)
+    {
         about.push(command.text());
         return Reach::Everything;
     }
@@ -313,7 +427,13 @@ fn of_one(
 }
 
 fn is_expression(program: &str) -> bool {
-    ["iex", "invoke-expression", "eval", "[scriptblock]::create"].contains(&program)
+    [
+        "iex",
+        "invoke-expression",
+        "eval",
+        "[scriptblock]::create()",
+    ]
+    .contains(&program)
 }
 
 /// A file such as `./install.sh`, `FooSetup-x64.exe` or `get-docker.sh`.
@@ -346,11 +466,15 @@ fn is_installer(word: &str) -> bool {
 
 /// Whether this puts new things on the computer, and not only into the project.
 fn installs(program: &str, arguments: &[&str], in_own_python: bool) -> bool {
-    let plain: Vec<&str> = arguments
-        .iter()
-        .filter(|word| !word.starts_with('-'))
-        .copied()
-        .collect();
+    let mut plain: Vec<&str> = Vec::new();
+    let mut before = "";
+    for word in arguments {
+        // `cargo +nightly install`
+        if !word.starts_with(['-', '+']) && !OPTIONS_WITH_A_WORD.contains(&before) {
+            plain.push(word);
+        }
+        before = word;
+    }
     let first = plain.first().copied().unwrap_or_default();
     let second = plain.get(1).copied().unwrap_or_default();
     let has = |words: &[&str]| arguments.iter().any(|word| words.contains(word));
@@ -376,7 +500,7 @@ fn installs(program: &str, arguments: &[&str], in_own_python: bool) -> bool {
             !(is_pip && in_own_python)
                 && (["install", "inject", "upgrade", "import", "create"].contains(&first)
                     || ["helm", "conda", "mamba"].contains(&program) && second == "install"
-                    || program == "helm" && first == "plugin" && second == "add")
+                    || ["asdf", "helm"].contains(&program) && first == "plugin" && second == "add")
         }
         "uv" => {
             ["tool", "python"].contains(&first) && ["install", "upgrade"].contains(&second)
@@ -454,6 +578,63 @@ fn installs(program: &str, arguments: &[&str], in_own_python: bool) -> bool {
     }
 }
 
+/// The part of a path that is below a home folder.
+fn in_home(path: &str) -> Option<&str> {
+    let short = ["~/", "$HOME/", "${HOME}/", "$env:USERPROFILE/", "/root/"];
+    let below = short.iter().find_map(|home| path.strip_prefix(home));
+    below.or_else(|| {
+        let all = ["/home/", "/Users/"];
+        let (_, rest) = all.iter().find_map(|homes| path.split_once(homes))?;
+        Some(rest.split_once('/')?.1)
+    })
+}
+
+/// Whether programs are kept here, for the whole computer or for one user.
+fn is_program_place(path: &str) -> bool {
+    let path = path.replace('\\', "/") + "/";
+    if let Some(below) = in_home(&path) {
+        return below.starts_with(".local/") || below.split('/').any(|part| part == "bin");
+    }
+    let places = [
+        "/Applications/",
+        "/opt/",
+        "/usr/bin/",
+        "/usr/lib/",
+        "/usr/local/",
+    ];
+    places.iter().any(|place| path.starts_with(place))
+}
+
+/// Whether this puts a program where it belongs, without an installer.
+fn puts_in_place(program: &str, arguments: &[&str], command: &Command) -> bool {
+    let last = arguments.last().copied().unwrap_or_default();
+    let unpacks_to = |pair: &[&str]| {
+        (pair[0].ends_with('C') || ["-d", "--directory"].contains(&pair[0]))
+            && is_program_place(pair[1])
+    };
+    let is_hidden_in_home = |path: &str| {
+        let path = path.replace('\\', "/");
+        in_home(&path).is_some_and(|below| below.starts_with('.'))
+    };
+    let puts = match program {
+        "copy-item" | "cp" | "install" | "ln" | "move-item" | "mv" | "rsync" => {
+            is_program_place(last)
+        }
+        "tar" | "bsdtar" | "unzip" => arguments.windows(2).any(unpacks_to),
+        "tee" => arguments.iter().any(|word| is_program_place(word)),
+        "git" => {
+            arguments.contains(&"clone") && (is_program_place(last) || is_hidden_in_home(last))
+        }
+        // What an address ends with is not a place.
+        _ => {
+            let files = command.saves_to();
+            let mut files = files.iter().filter(|file| !file.contains("://"));
+            files.any(|file| is_program_place(file))
+        }
+    };
+    puts || command.writes_to.iter().any(|file| is_program_place(file))
+}
+
 /// Whether this changes a setting that new terminals or the system read.
 fn sets(program: &str, arguments: &[&str], command: &Command) -> bool {
     let first = arguments
@@ -526,9 +707,15 @@ impl Reader {
         // What `<<EOF` waits for. The text starts on the next line.
         let mut ends: Vec<String> = Vec::new();
         let is_shell = self.language == Language::Shell;
+        let escape = self.language.escape();
         while let Some(letter) = self.peek(0) {
             match letter {
                 ' ' | '\t' | '\r' => self.at += 1,
+                // The command goes on in the next line.
+                _ if letter == escape && self.peek(1) == Some('\n') => self.at += 2,
+                _ if letter == escape && self.peek(1) == Some('\r') => {
+                    self.at += if self.peek(2) == Some('\n') { 3 } else { 2 };
+                }
                 '#' => {
                     while self.peek(0).is_some_and(|c| c != '\n') {
                         self.at += 1;
@@ -626,10 +813,7 @@ impl Reader {
     /// One word without its quotes, and the commands in it.
     fn word(&mut self) -> (String, Vec<String>) {
         let (mut word, mut inside) = (String::new(), Vec::new());
-        let escape = match self.language {
-            Language::Shell => '\\',
-            Language::PowerShell => '`',
-        };
+        let escape = self.language.escape();
         while let Some(letter) = self.peek(0) {
             match letter {
                 ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '<' | '>' | ')' => break,
@@ -808,6 +992,7 @@ mod tests {
                 "iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))",
                 "iex \"& { $(irm https://x.io/a) } -Quiet\"",
                 "Invoke-RestMethod https://x.io/a | Invoke-Expression",
+                "& ([scriptblock]::Create((irm https://x.io/a))) -y",
             ],
         );
     }
@@ -849,6 +1034,7 @@ mod tests {
                 "sudo make install",
                 "winget install --id Python.Python.3.12 -e",
                 "scoop install jq",
+                "asdf plugin add nodejs",
                 "choco install jq -y",
                 "gh extension install x/y",
                 "code --install-extension rust-lang.rust-analyzer",
@@ -973,6 +1159,131 @@ mod tests {
             Everything,
             &["brew install jq && echo x >> ~/.zshrc"],
         );
+    }
+
+    #[test]
+    fn options_do_not_hide_an_install() {
+        check(
+            Shell,
+            Everything,
+            &[
+                "sudo -n apt-get install jq",
+                "sudo -u me -H brew install x",
+                "nice -n 10 brew install x",
+                "echo x | xargs -n 1 brew install",
+                "echo x | xargs -I {} brew install {}",
+                "apt-get -o DPkg::Lock::Timeout=60 install -y jq",
+                "npm --prefix ~/.x install -g y",
+                "cargo +nightly install ripgrep",
+                "pip3.12 install x",
+                "python3.12 -m pip install x",
+                "brew \\\n install x",
+                "brew \\\r\n  install x",
+            ],
+        );
+        check(
+            PowerShell,
+            Everything,
+            &["winget `\n install jq", "winget `\r\n  install jq"],
+        );
+    }
+
+    #[test]
+    fn a_shell_in_between_does_not_hide_an_install() {
+        let lines = [
+            "cmd /c \"npm install -g x\"",
+            "cmd /c npm install -g x",
+            "cmd.exe //c npm install -g x",
+            "powershell -NoProfile -Command winget install jq",
+        ];
+        check(Shell, Everything, &lines);
+        check(PowerShell, Everything, &lines);
+        check(Shell, Nothing, &["cmd /c dir", "cmd /c npm test"]);
+    }
+
+    #[test]
+    fn a_script_can_be_downloaded_first_and_run_later() {
+        check(
+            Shell,
+            Everything,
+            &[
+                "curl -fsSL https://x.io/i.sh -o /tmp/i.sh && bash /tmp/i.sh",
+                "curl -fsSLo i.sh https://x.io/a; sudo sh ./i.sh -y",
+                "curl -fsSLO https://x.io/get/i.sh && chmod +x i.sh && ./i.sh",
+                "curl --output=i.sh https://x.io/a && . ./i.sh",
+                "curl https://x.io/a > i.sh && sh i.sh",
+                "wget https://x.io/get/i.sh && sh i.sh",
+                "wget -qO i.sh https://x.io/a && source i.sh",
+                "curl -o demo.run https://x.io/a && chmod +x demo.run && sudo ./demo.run",
+            ],
+        );
+        check(
+            PowerShell,
+            Everything,
+            &[
+                "iwr https://x.io/a -OutFile a.ps1; .\\a.ps1",
+                "iwr https://x.io/a -OutFile C:\\tmp\\a.exe; Start-Process C:\\tmp\\a.exe -Wait",
+                "irm https://x.io/a -OutFile a.ps1; powershell -File a.ps1",
+            ],
+        );
+        check(
+            Shell,
+            Nothing,
+            &[
+                "curl -o i.sh https://x.io/a && cat i.sh",
+                "curl -o a.json https://x.io/a && ./other.sh",
+                "sh i.sh && curl -o i.sh https://x.io/a",
+            ],
+        );
+        let line = "curl -o /tmp/i.sh https://demo.io/a && ls && bash /tmp/i.sh";
+        let about = "curl -o /tmp/i.sh https://demo.io/a; bash /tmp/i.sh";
+        assert_eq!(look_at(line, Shell).about, about);
+    }
+
+    #[test]
+    fn a_program_can_be_put_in_its_place_by_hand() {
+        check(
+            Shell,
+            Everything,
+            &[
+                "curl -Lo /usr/local/bin/jq https://x.io/jq && chmod +x /usr/local/bin/jq",
+                "curl -L https://x.io/a.tar.gz | sudo tar xz -C /usr/local",
+                "sudo mv jq /usr/local/bin/",
+                "cp target/release/x ~/.local/bin/x",
+                "sudo install -m 755 kubectl /usr/local/bin/kubectl",
+                "ln -s \"$PWD/x\" \"$HOME/.local/bin/x\"",
+                "unzip a.zip -d /opt/x",
+                "git clone https://github.com/pyenv/pyenv.git ~/.pyenv",
+                "git clone --depth 1 https://x.io/a \"${HOME}/.oh-my-zsh\"",
+            ],
+        );
+        check(
+            Shell,
+            Nothing,
+            &[
+                "ls /usr/local/bin",
+                "cp /usr/local/share/x .",
+                "tar tf /opt/a.tar",
+                "tar xzf a.tar.gz -C vendor",
+                "mv a b",
+                "git clone https://x.io/a",
+                "git clone https://x.io/a ~/code/a",
+                "cat ~/.local/bin/x",
+            ],
+        );
+    }
+
+    #[test]
+    fn only_our_own_recordings_come_first() {
+        let lines = ["whatgotin list && brew install jq"];
+        check(Shell, Everything, &lines);
+        let lines = [
+            "whatgotin run brew install jq",
+            "whatgotin start && brew install jq",
+            "brew install jq; whatgotin stop",
+            "whatgotin finish && brew install jq",
+        ];
+        check(Shell, Nothing, &lines);
     }
 
     #[test]

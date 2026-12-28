@@ -260,7 +260,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Stop => {
             eprintln!("{APP}: looking at what changed...");
             match open::stop(&places, &*this_computer(), &store)? {
-                Some(receipt) => print(&report::summary(&receipt, home))?,
+                Some(receipt) => {
+                    eprintln!();
+                    print(&report::summary(&receipt, home))?;
+                }
                 None => print("Nothing changed, so there is no receipt.\n")?,
             }
         }
@@ -298,6 +301,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Finish { discard: false } => {
             let receipt = run::finish(&places, &*this_computer(), &store)?;
+            eprintln!();
             print(&report::summary(&receipt, home))?;
         }
         Command::Remove { name, yes } => {

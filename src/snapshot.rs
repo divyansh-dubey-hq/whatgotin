@@ -81,7 +81,8 @@ pub fn list_files(places: &Places) -> Files {
     let each: Vec<Found> = places
         .roots
         .par_iter()
-        .map(|root| walk(root, &never))
+        // Without a slash at the end, which the folders in `never.above` don't have either.
+        .map(|root| walk(&root.components().collect::<PathBuf>(), &never))
         .collect();
     let mut found = Found::default();
     each.into_iter().for_each(|one| found.add(one));
@@ -217,6 +218,19 @@ mod tests {
             fs::write(home.join(folder).join("private"), "x").unwrap();
         }
         assert!(list_files(&places).entries.is_empty());
+    }
+
+    /// `HOME=/home/me/` is unusual, but fine.
+    #[test]
+    fn a_slash_at_the_end_opens_no_private_folder() {
+        let (_dir, mut places, home) = setup();
+        fs::create_dir_all(home.join("Documents")).unwrap();
+        fs::write(home.join("Documents").join("private"), "x").unwrap();
+        fs::write(home.join("file"), "x").unwrap();
+        places.roots[0] = home.join("");
+        let files = list_files(&places);
+        assert_eq!(files.entries.len(), 1);
+        assert!(files.entries.contains_key(&home.join("file")));
     }
 
     #[test]

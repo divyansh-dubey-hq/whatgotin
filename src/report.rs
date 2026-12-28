@@ -30,6 +30,12 @@ pub type Row = (&'static str, String);
 pub fn summary(r: &Receipt, home: &Path) -> String {
     let (c, name) = (&r.changes, clean(&r.name));
     let problem = match r.exit_code {
+        // An agent doesn't say which of the two it was.
+        _ if !r.complete && r.by.is_some() => {
+            "  The install was interrupted, so this may not be everything.\n  \
+             If you refused it, something else made these changes.\n"
+                .to_string()
+        }
         _ if !r.complete => {
             "  The install was interrupted, so this may not be everything.\n".to_string()
         }
@@ -563,12 +569,32 @@ pub fn markdown(r: &Receipt, home: &Path) -> String {
 /// Lines of a settings file have the whole path in them, in different ways of writing it.
 fn without_home(text: &str, home: &Path) -> String {
     let home = home.display().to_string();
-    let ways = [home.replace('\\', "\\\\"), home.replace('\\', "/"), home];
-    let mut text = text.to_string();
-    for way in ways.iter().filter(|way| way.len() > 1) {
-        text = text.replace(way.as_str(), "~");
+    if home.len() < 2 {
+        return text.to_string();
     }
-    text
+    let slashes = home.replace('\\', "/");
+    let mut ways = vec![home.replace('\\', "\\\\"), slashes.clone(), home.clone()];
+    // `/c/Users/me` in Git Bash, and `/mnt/c/Users/me` in Linux on Windows.
+    if let Some((drive, below)) = slashes.split_once(":/") {
+        ways.push(format!("/mnt/{drive}/{below}"));
+        ways.push(format!("/{drive}/{below}"));
+    }
+    // `/home/me-too` and `/home/me.old` are other folders.
+    let is_whole = |after: &str| {
+        let after = after.trim_start_matches(['.', '-', '_']);
+        !after.starts_with(char::is_alphanumeric)
+    };
+    let (mut shown, mut rest) = (String::new(), text);
+    while let Some(letter) = rest.chars().next() {
+        let way = ways.iter().find(|way| {
+            let start = rest.get(..way.len());
+            start.is_some_and(|start| start.eq_ignore_ascii_case(way))
+                && is_whole(&rest[way.len()..])
+        });
+        shown.push(if way.is_some() { '~' } else { letter });
+        rest = &rest[way.map_or(letter.len_utf8(), String::len)..];
+    }
+    shown
 }
 
 /// The lines of a settings file, without passwords.
@@ -1399,6 +1425,31 @@ mod tests {
         // What an install wrote can't end the block and add text of its own.
         let count = |mark: &str| text.lines().filter(|line| *line == mark).count();
         assert_eq!((count("````text"), count("````")), (1, 1), "{text}");
+    }
+
+    #[test]
+    fn only_your_own_home_folder_is_left_out() {
+        let text = |home: &str, text: &str| without_home(text, Path::new(home));
+        assert_eq!(text("/home/me", "/home/me/x:/home/me"), "~/x:~");
+        assert_eq!(
+            text("/home/me", "/home/melanie /home/me-2 /home/me.old"),
+            "/home/melanie /home/me-2 /home/me.old"
+        );
+        assert_eq!(text("/home/me", "\"/home/me\""), "\"~\"");
+        let windows = r"C:\Users\me";
+        assert_eq!(
+            text(windows, r"C:\Users\me\x C:/Users/me/x C:\\Users\\me\\x"),
+            r"~\x ~/x ~\\x"
+        );
+        // In Git Bash and in Linux on Windows.
+        assert_eq!(
+            text(windows, "/c/Users/me/x:/mnt/c/Users/me/y /c/Users/me2"),
+            "~/x:~/y /c/Users/me2"
+        );
+        // Windows doesn't care about capitals, and programs write them as they like.
+        assert_eq!(text(windows, r"c:\users\ME\x"), r"~\x");
+        assert_eq!(text("/", "/x"), "/x");
+        assert_eq!(text(r"C:\Users\Jürgen", r"é C:\Users\Jürgen\x"), r"é ~\x");
     }
 
     #[test]

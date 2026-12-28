@@ -96,6 +96,8 @@ impl Places {
         }
         let home =
             dirs::home_dir().ok_or_else(|| anyhow::anyhow!("can't find your home folder"))?;
+        // `HOME=/home/me/` is the same folder.
+        let home: PathBuf = home.components().collect();
         let data = dirs::data_local_dir()
             .ok_or_else(|| anyhow::anyhow!("can't find where to keep receipts"))?;
         let data_dir = data.join(APP);

@@ -126,6 +126,11 @@ pub fn turn_on(yes: bool, places: &Places, is_admin: bool) -> anyhow::Result<boo
     }
     let new = with_ours(&without_ours(&text)?, &program)
         .and_then(|new| check(&text, new, Some(&program)))
+        .and_then(|new| {
+            // What can't be taken out again must not go in.
+            check(&new, without_ours(&new)?, None)?;
+            Ok(new)
+        })
         .with_context(|| format!("can't edit {name}"))?;
     print(&format!(
         "Claude Code will start {APP} before and after every command. Most of them go by without \
@@ -216,9 +221,12 @@ fn parse(text: &str, places: &Places) -> anyhow::Result<Value> {
         .with_context(|| format!("there is a mistake in {name}"))?;
     let is_fine = settings.is_object()
         && settings.get("hooks").is_none_or(|hooks| {
-            let all_lists =
-                |events: &serde_json::Map<String, Value>| events.values().all(Value::is_array);
-            hooks.as_object().is_some_and(all_lists)
+            let is_list = |groups: &Value| {
+                let groups = groups.as_array();
+                groups.is_some_and(|groups| groups.iter().all(Value::is_object))
+            };
+            let events = hooks.as_object();
+            events.is_some_and(|events| events.values().all(is_list))
         });
     if !is_fine {
         bail!("{name} isn't written the way that Claude Code expects");

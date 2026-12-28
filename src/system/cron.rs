@@ -56,7 +56,9 @@ mod real {
     use super::super::{ItemKind, SystemItem, SystemState, run, sudo, system_program, unix};
     use super::{jobs, line_of, without};
     use anyhow::{Context, bail};
-    use std::io::{ErrorKind, Write};
+    use std::fs::File;
+    use std::io::{ErrorKind, Seek, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
 
@@ -74,6 +76,13 @@ mod real {
     fn user_of(is_of_root: bool) -> Option<String> {
         let user = sudo::this_user().filter(|_| unix::is_admin() && !is_of_root);
         user.map(|user| user.name)
+    }
+
+    /// A new file that only you can read. Never one that is there already, or behind a link.
+    fn own_file(path: &Path) -> std::io::Result<File> {
+        let mut options = File::options();
+        options.read(true).write(true).create_new(true).mode(0o600);
+        options.open(path)
     }
 
     /// Nothing if there is no table, or no cron.
@@ -120,10 +129,10 @@ mod real {
         } else {
             "crontab"
         };
-        let saved = backup_dir.join(name);
         // The first one is how it was before the removal.
-        if !saved.exists() {
-            std::fs::write(saved, &old)?;
+        match own_file(&backup_dir.join(name)) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            file => file?.write_all(old.as_bytes())?,
         }
         if new.trim().is_empty() {
             return match &user {
@@ -131,17 +140,15 @@ mod real {
                 None => run("crontab", &["-r"]),
             };
         }
-        let mut command = crontab(user.as_deref());
-        let mut child = command
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let mut input = child.stdin.take().context("can't write to crontab")?;
-        input.write_all(new.as_bytes())?;
-        drop(input);
-        let done = child.wait_with_output()?;
+        // All of it has to be there before `crontab` starts. If we were stopped while it reads from
+        // us, it would take what it has for the whole table.
+        let path = backup_dir.join("crontab.new");
+        let _ = std::fs::remove_file(&path);
+        let mut file = own_file(&path)?;
+        std::fs::remove_file(&path)?;
+        file.write_all(new.as_bytes())?;
+        file.rewind()?;
+        let done = crontab(user.as_deref()).arg("-").stdin(file).output()?;
         if !done.status.success() {
             let said = String::from_utf8_lossy(&done.stderr);
             bail!("crontab said: {}", said.trim());

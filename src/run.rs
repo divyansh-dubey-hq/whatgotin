@@ -313,6 +313,10 @@ pub fn save_receipt(
     } else {
         let name = match started.options.name {
             Some(name) => name,
+            // Claude gets to know the name, so the installer has no say in it.
+            None if started.open.as_ref().is_some_and(|open| open.by.is_some()) => {
+                name_from(&changes, &about, &[])
+            }
             None => ask_name(&suggest_name(&changes, &about))?,
         };
         Receipt {
@@ -509,7 +513,8 @@ const RUNNERS: &[&str] = &[
     "npm", "npx", "pnpm", "yarn", "bun", "bunx", "deno", "node", "pip", "pip3", "pipx", "uv",
     "uvx", "python", "python3", "py", "cargo", "go", "gem", "ruby", "brew", "winget", "choco",
     "scoop", "apt", "dnf", "yum", "zypper", "pacman", "snap", "flatpak", "sudo", "doas", "env",
-    "curl", "wget", "irm", "iwr", "iex", "msiexec", "start",
+    "curl", "wget", "irm", "iwr", "iex", "msiexec", "start", "cp", "git", "ln", "mv", "rsync",
+    "source", "tee", "unzip",
 ];
 /// Words that say nothing about which tool it is, or that also name folders of other programs.
 /// A name on this list can never make another program's files count as part of an install.
@@ -547,6 +552,7 @@ pub const COMMON: &[&str] = &[
     "github",
     "githubusercontent",
     "gitlab",
+    "clone",
     "install",
     "installer",
     "setup",
@@ -701,8 +707,29 @@ fn useful_part(word: &str) -> String {
 }
 
 pub fn suggest_name(changes: &Changes, commands: &[String]) -> String {
+    let programs = changes
+        .items_added
+        .iter()
+        .filter(|i| i.kind == ItemKind::InstalledProgram);
+    let mut names: Vec<String> = programs.map(|i| simple_name(i.program_name())).collect();
+    names.extend(folder_names(changes));
+    name_from(changes, commands, &names)
+}
+
+/// The names of new folders, the largest one first.
+fn folder_names(changes: &Changes) -> Vec<String> {
     let mut trees: Vec<_> = changes.added.iter().collect();
     trees.sort_by_key(|t| std::cmp::Reverse(t.bytes));
+    trees
+        .iter()
+        .filter_map(|t| t.root.file_name())
+        .map(|name| simple_name(&name.to_string_lossy()))
+        .filter(|name| check_name(name).is_ok() && !COMMON.contains(&name.as_str()))
+        .collect()
+}
+
+/// `others` are only taken if no word of the commands is the name of a new folder.
+fn name_from(changes: &Changes, commands: &[String], others: &[String]) -> String {
     if commands.iter().all(|line| line.is_empty())
         && let Some(name) = changes
             .settings
@@ -712,23 +739,11 @@ pub fn suggest_name(changes: &Changes, commands: &[String]) -> String {
         // Only a settings file was edited, so that is what this is about.
         return simple_name(&name.to_string_lossy());
     }
-    let folders: Vec<String> = trees
-        .iter()
-        .filter_map(|t| t.root.file_name())
-        .map(|name| simple_name(&name.to_string_lossy()))
-        .filter(|name| check_name(name).is_ok() && !COMMON.contains(&name.as_str()))
-        .collect();
+    let folders = folder_names(changes);
     let words: Vec<String> = commands.iter().flat_map(|line| names_in(line)).collect();
-    let programs = changes
-        .items_added
-        .iter()
-        .filter(|i| i.kind == ItemKind::InstalledProgram);
-    let programs: Vec<String> = programs.map(|i| simple_name(i.program_name())).collect();
-
     let both = words.iter().find(|w| folders.contains(w));
     both.into_iter()
-        .chain(&programs)
-        .chain(&folders)
+        .chain(others)
         .chain(&words)
         .find(|name| check_name(name).is_ok())
         .cloned()
@@ -790,6 +805,11 @@ mod tests {
             ("winget install --id Python.Python.3.12 -e", &["python"]),
             (r"C:\Users\sam\Downloads\FooSetup-x64.exe /S", &["foosetup"]),
             ("sudo apt-get install -y ripgrep", &["ripgrep"]),
+            ("mv jq /usr/local/bin/", &["jq"]),
+            (
+                "git clone https://github.com/pyenv/pyenv ~/.pyenv",
+                &["pyenv"],
+            ),
         ] {
             assert_eq!(names_in(line), names, "{line}");
         }
