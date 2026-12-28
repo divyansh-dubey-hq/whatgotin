@@ -2,7 +2,7 @@
 
 <!-- The release only starts with a date here, as in: ## 0.1.0 (2026-12-31) -->
 
-## 0.2.0
+## 0.2.0 (2026-12-29)
 
 - **Automatic receipts in Claude Code.** After `whatgotin auto on`, an install that it runs gets a receipt by
   itself. It never changes or stops a command. `whatgotin auto off` ends it.
@@ -31,6 +31,8 @@
 - Receipts and removals count the packages of an `npm install`, like npm does. What stays in npm's download cache has
   a line of its own, and no longer looks like a part of the install that was left behind.
 - If you ask for a tool and its receipt has another name, you are told which one it is.
+- If you stop an install with Ctrl+C, you get a receipt of what it did until then. Before, that sometimes stopped
+  `whatgotin` as well, and the receipt was missing.
 - `remove` says so if there is nobody to answer its question, such as when an agent runs it.
 - **Removed: the library of well-known tools**, and with it `list --library`. `remove` only reverses installs that
   `whatgotin` has recorded.
