@@ -52,7 +52,7 @@ fn a_new_folder_goes_if_you_agree_and_your_work_stays() {
         remove.out
     );
     assert!(pc.path("drive/Projects/app/new.rs").exists());
-    let others = "Not touched: 1 change elsewhere, maybe your own work.";
+    let others = "  1 change elsewhere, maybe your own work\n";
     assert!(remove.out.contains(others), "{}", remove.out);
     assert!(!is_listed(&pc));
     // Nothing is ever deleted for good.

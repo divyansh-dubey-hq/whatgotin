@@ -148,8 +148,7 @@ Go ahead? [y/N] y
 
 
 Completely removed "greet".
-
-The files are in the trash, in case you want something back.
+In the trash: 1 file, in case you want something back.
 
 Its record and backups are kept. To delete those too: whatgotin forget greet
 ```
@@ -364,6 +363,8 @@ It also never removes:
   agree to one by one
 - files behind a link to another place. With admin rights, it doesn't read or change settings files behind
   such a link either
+- what a package manager has downloaded and keeps for the next install, such as the cache of npm. Its own
+  uninstall leaves that too. The receipt lists it as "Cache"
 - changes that probably came from other programs, such as an update of Windows at the same time. The
   receipt lists them as "Unsure"
 - things your computer needs, such as Windows' own PATH entries or the `systemd` package

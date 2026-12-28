@@ -1,5 +1,6 @@
 //! Turns receipts into text for people.
 use crate::changes::{AddedTree, Changes, Edit, SettingsEdit, split_lines};
+use crate::downloads::{self, Downloads};
 use crate::elsewhere::Elsewhere;
 use crate::places::{APP, is_inside};
 use crate::receipt::Receipt;
@@ -245,7 +246,8 @@ fn rows(r: &Receipt, home: &Path, cut: Cut) -> Vec<Row> {
     trees.sort_by_key(|t| (std::cmp::Reverse(t.bytes), &t.root));
     if let [tree] = trees[..] {
         let (what, much) = if tree.is_folder() {
-            ("1 folder", count(tree.file_count(), "file"))
+            let files = count(tree.file_count(), "file");
+            ("1 folder", format!("{}{files}", packages_in(&trees, ", ")))
         } else {
             ("1 file", size(tree.bytes))
         };
@@ -262,7 +264,8 @@ fn rows(r: &Receipt, home: &Path, cut: Cut) -> Vec<Row> {
         }
         let files = trees.iter().map(|t| t.file_count()).sum();
         let bytes = trees.iter().map(|t| t.bytes).sum();
-        let much = format!("({}, {})", count(files, "file"), size(bytes));
+        let packages = packages_in(&trees, ", ");
+        let much = format!("({packages}{}, {})", count(files, "file"), size(bytes));
         rows.push(("Added", format!("{}  {much}", what.join(", "))));
         if !brief {
             let lines = trees.iter().map(|t| tilde(&t.root, home)).collect();
@@ -329,7 +332,9 @@ fn rows(r: &Receipt, home: &Path, cut: Cut) -> Vec<Row> {
         rows.push((if i == 0 { "Elsewhere" } else { "" }, line));
     }
     let mut unsure = Vec::new();
-    let others = c.unsure.len() + c.items_unsure.len();
+    let (downloads, others) = downloads::sort_out(&c.unsure, home);
+    let others = others.len() + c.items_unsure.len();
+    rows.extend(in_cache(&downloads).map(|line| ("Cache", line)));
     if others > 0 {
         let changes = count(others, "change");
         unsure.push(format!("{changes}, probably from other programs"));
@@ -598,7 +603,17 @@ pub fn full(r: &Receipt, home: &Path) -> String {
         "Also changed elsewhere, maybe by you",
         others.into_iter().flat_map(marked).collect(),
     );
-    let mut unsure: Vec<String> = paths(&c.unsure);
+    let (downloads, others) = downloads::sort_out(&c.unsure, home);
+    let is_cached = |path: &&PathBuf| downloads::cache_of(path, home).is_some();
+    section(
+        &format!("In {}", downloads::place(&downloads)),
+        c.unsure
+            .iter()
+            .filter(is_cached)
+            .map(|path| tilde(path, home))
+            .collect(),
+    );
+    let mut unsure: Vec<String> = others.iter().map(|path| tilde(path, home)).collect();
     unsure.extend(c.items_unsure.iter().map(item_line));
     section("Unsure, probably from other programs", unsure);
     let kinds = c.not_checked.iter().map(|k| format!("{}s", kind_name(*k)));
@@ -756,16 +771,56 @@ pub fn preview(plan: &RemovalPlan, home: &Path, everything: bool) -> String {
 }
 
 fn not_touched(plan: &RemovalPlan) -> String {
-    let mut text = String::new();
+    let mut lines: Vec<String> = in_cache(&plan.downloads).into_iter().collect();
     if plan.unsure > 0 {
-        let changes = count(plan.unsure, "other change");
-        text += &format!("\nNot touched: {changes}, probably from other programs.\n");
+        let changes = count(plan.unsure, "change");
+        lines.push(format!("{changes}, probably from other programs"));
     }
     if plan.elsewhere > 0 {
         let changes = count(plan.elsewhere, "change");
-        text += &format!("\nNot touched: {changes} elsewhere, maybe your own work.\n");
+        lines.push(format!("{changes} elsewhere, maybe your own work"));
     }
-    text
+    block("Left alone:", lines)
+}
+
+fn in_cache(downloads: &Downloads) -> Option<String> {
+    let changes = count(downloads.values().sum(), "change");
+    let place = downloads::place(downloads);
+    (!downloads.is_empty()).then(|| format!("{changes} in {place}"))
+}
+
+/// Such as `41 packages, `. Nothing if there are none.
+fn packages_in(trees: &[&AddedTree], then: &str) -> String {
+    let files = trees.iter().flat_map(|tree| &tree.entries);
+    match files
+        .filter(|(path, _)| downloads::is_package(path))
+        .count()
+    {
+        0 => String::new(),
+        packages => format!("{}{then}", count(packages, "package")),
+    }
+}
+
+/// What a removal put there, counted like the install did.
+fn in_the_trash(done: &[Step], r: &Receipt) -> String {
+    let trashed = done.iter().filter_map(|step| match step {
+        Step::Trash { path, files, .. } => Some((path, *files)),
+        _ => None,
+    });
+    let (trashed, files): (Vec<&PathBuf>, Vec<usize>) = trashed.unzip();
+    if trashed.is_empty() {
+        return String::new();
+    }
+    let recorded = r.changes.added.iter().flat_map(|tree| &tree.entries);
+    let packages = recorded.filter(|(path, _)| {
+        downloads::is_package(path) && trashed.iter().any(|gone| is_inside(path, gone))
+    });
+    let packages = match packages.count() {
+        0 => String::new(),
+        packages => format!("{} with ", count(packages, "package")),
+    };
+    let files = count(files.iter().sum(), "file");
+    format!("In the trash: {packages}{files}, in case you want something back.\n")
 }
 
 /// Your own things that the install replaced and that are gone since then.
@@ -1063,12 +1118,13 @@ pub fn outcome(
         text += &format!("\n\"{name}\" stays on your list.");
         return text + &format!("\nTo try the rest again: {APP} remove {name}\n");
     }
+    let trash = in_the_trash(&outcome.done, r);
     let lost = taken_away(&r.changes);
     let too_slow = &r.changes.elsewhere.too_slow;
     if kept.is_empty() && lost.is_empty() && r.complete && too_slow.is_empty() {
-        text += &format!("Completely removed \"{name}\".\n");
+        text += &format!("Completely removed \"{name}\".\n{trash}");
     } else {
-        text += &format!("Removed \"{name}\".\n{kept}");
+        text += &format!("Removed \"{name}\".\n{trash}{kept}");
     }
     if !lost.is_empty() {
         let lost = lost.join(", ");
@@ -1082,13 +1138,6 @@ pub fn outcome(
         text += &format!("\n{top} {TOO_SLOW}, so there may be something left on it.\n");
     }
     text += &not_touched(plan);
-    if outcome
-        .done
-        .iter()
-        .any(|step| matches!(step, Step::Trash { .. }))
-    {
-        text += "\nThe files are in the trash, in case you want something back.\n";
-    }
     let Some(Farewell {
         records,
         is_still_there,
@@ -1853,6 +1902,80 @@ mod tests {
         assert!(s.starts_with(&both), "{s}");
     }
 
+    /// A real `npm install -g cowsay`: 41 packages, and "42 other changes" sounded as if those were
+    /// still there.
+    #[test]
+    fn nobody_takes_what_stays_for_the_packages_of_the_install() {
+        let npm = home().join("AppData/Roaming/npm");
+        let file = Entry {
+            kind: Kind::File,
+            size: 10,
+            modified_ms: 0,
+        };
+        let folder = Entry {
+            kind: Kind::Dir,
+            size: 0,
+            modified_ms: 0,
+        };
+        let main = npm.join("node_modules/cowsay");
+        let mut entries = vec![(main.clone(), folder), (main.join("package.json"), file)];
+        for i in 0..40 {
+            entries.push((main.join(format!("node_modules/p{i}/package.json")), file));
+        }
+        let command = npm.join("cowsay.cmd");
+        let cache = home().join("AppData/Local/npm-cache/_cacache");
+        let mut unsure: Vec<PathBuf> = (0..36).map(|i| cache.join(i.to_string())).collect();
+        unsure.extend((0..6).map(|i| home().join(format!("chrome{i}"))));
+        let changes = Changes {
+            added: vec![
+                AddedTree::new(main.clone(), entries),
+                AddedTree::new(command.clone(), vec![(command.clone(), file)]),
+            ],
+            unsure: unsure.clone(),
+            ..Changes::default()
+        };
+        let r = receipt("cowsay", changes);
+        let s = summary(&r, &home());
+        assert!(
+            s.contains("1 folder, 1 file  (41 packages, 42 files, 420 B)"),
+            "{s}"
+        );
+        let cache = "36 changes in the download cache of npm. Its own uninstall leaves that too";
+        assert!(s.contains(&format!("  Cache     {cache}\n")), "{s}");
+        assert!(
+            s.contains("  Unsure    6 changes, probably from other programs\n"),
+            "{s}"
+        );
+        let s = full(&r, &home());
+        let title = "\nIn the download cache of npm. Its own uninstall leaves that too\n";
+        assert!(s.contains(title), "{s}");
+
+        let (downloads, others) = downloads::sort_out(&unsure, &home());
+        let plan = RemovalPlan {
+            unsure: others.len(),
+            downloads,
+            elsewhere: 15,
+            ..RemovalPlan::default()
+        };
+        let trash = |path: &Path, files| Step::Trash {
+            path: path.into(),
+            files,
+            bytes: 0,
+        };
+        let done = Outcome {
+            done: vec![trash(&main, 41), trash(&command, 1)],
+            ..Outcome::default()
+        };
+        let s = outcome(&r, &plan, &done, &home(), None);
+        let start = format!(
+            "\nCompletely removed \"cowsay\".\n\
+             In the trash: 41 packages with 42 files, in case you want something back.\n\n\
+             Left alone:\n  {cache}\n  6 changes, probably from other programs\n  \
+             15 changes elsewhere, maybe your own work\n\nIts record"
+        );
+        assert!(s.starts_with(&start), "{s}");
+    }
+
     #[test]
     fn items_of_other_programs_are_shown_but_not_offered() {
         let key = |name: &str| SystemItem {
@@ -1881,7 +2004,7 @@ mod tests {
             ..RemovalPlan::default()
         };
         let s = outcome(&r, &plan, &Outcome::default(), &home(), None);
-        let line = "Not touched: 3 other changes, probably from other programs.";
+        let line = "Left alone:\n  3 changes, probably from other programs\n";
         assert!(s.contains(line), "{s}");
     }
 

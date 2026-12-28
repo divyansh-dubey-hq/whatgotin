@@ -5,6 +5,7 @@ use super::lines::cut;
 use crate::belongs::is_shared;
 use crate::changes::{AddedTree, Changes, Edit, KeysInside, SettingsEdit, Snapshot};
 use crate::changes::{copies, hash, settings_edit};
+use crate::downloads::{self, Downloads};
 use crate::places::{Guard, Places, Refusal, is_inside, path_key, same_path};
 use crate::receipt::{Receipt, Store};
 use crate::snapshot::{Entry, Kind};
@@ -153,6 +154,8 @@ pub struct RemovalPlan {
     pub kept: Vec<Kept>,
     /// What the install replaced without a copy, and is no longer there.
     pub lost: Vec<Thing>,
+    /// Changes in the caches of package managers.
+    pub downloads: Downloads,
     /// How many changes are probably from other programs.
     pub unsure: usize,
     /// How many changes on the disks are maybe your own work.
@@ -287,8 +290,10 @@ pub fn plan(
     approved: &[PathBuf],
 ) -> RemovalPlan {
     let changes = &receipt.changes;
+    let (downloads, unsure) = downloads::sort_out(&changes.unsure, &places.roots[0]);
     let mut plan = RemovalPlan {
-        unsure: changes.unsure.len() + changes.items_unsure.len(),
+        unsure: unsure.len() + changes.items_unsure.len(),
+        downloads,
         elsewhere: changes.elsewhere.others(),
         ..RemovalPlan::default()
     };

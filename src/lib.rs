@@ -2,6 +2,7 @@ pub mod auto;
 pub mod belongs;
 pub mod changes;
 pub mod cli;
+pub mod downloads;
 pub mod drives;
 pub mod elsewhere;
 pub mod extensions;

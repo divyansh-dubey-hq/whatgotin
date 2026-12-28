@@ -820,7 +820,7 @@ fn a_class_key_named_after_the_tool_goes_and_the_others_stay() {
     let remove = pc.tool(&["remove", "demo", "--yes"]);
     assert_ok(&remove);
     assert!(!remove.out.contains(&other.id), "{}", remove.out);
-    let untouched = "Not touched: 1 other change, probably from other programs.";
+    let untouched = "  1 change, probably from other programs\n";
     assert!(remove.out.contains(untouched), "{}", remove.out);
     let left = FakeSystem::new(pc.path("system.json")).read().unwrap();
     assert_eq!(left, state(&[&other]));
@@ -848,7 +848,7 @@ fn parts_of_windows_that_appear_meanwhile_do_not_block_a_removal() {
         let remove = pc.tool(&["remove", "demo", "--yes"]);
         assert_ok(&remove);
         assert!(!remove.out.contains("partly"), "{}", remove.out);
-        let untouched = "Not touched: 1 other change, probably from other programs.";
+        let untouched = "  1 change, probably from other programs\n";
         assert!(remove.out.contains(untouched), "{}", remove.out);
         assert!(pc.tool(&["list"]).out.contains("No receipts yet"));
         assert!(!pc.path("home/.demo-app").exists());
@@ -992,7 +992,7 @@ fn an_old_receipt_does_not_take_what_other_programs_added() {
     make_old(&pc);
     let remove = pc.answer(&["remove", "demo"], "y\n");
     assert_ok(&remove);
-    let untouched = "Not touched: 3 other changes, probably from other programs.";
+    let untouched = "  3 changes, probably from other programs\n";
     assert!(remove.out.contains(untouched), "{}", remove.out);
     assert!(pc.tool(&["list"]).out.contains("No receipts yet"));
     let left = FakeSystem::new(pc.path("system.json")).read().unwrap();
@@ -1013,7 +1013,7 @@ fn an_old_receipt_with_only_things_of_others_says_so() {
     let remove = pc.answer(&["remove", "demo"], "y\n");
     assert_ok(&remove);
     assert!(remove.out.contains("nothing left"), "{}", remove.out);
-    let untouched = "Not touched: 3 other changes, probably from other programs.";
+    let untouched = "  3 changes, probably from other programs\n";
     assert!(remove.out.contains(untouched), "{}", remove.out);
     let left = FakeSystem::new(pc.path("system.json")).read().unwrap();
     assert_eq!(left, state);

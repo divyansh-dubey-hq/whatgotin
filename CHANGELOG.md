@@ -27,6 +27,8 @@
 - A new folder right in your home folder needs a clue now, such as its name or a new PATH entry. It could be your own
   work.
 - If something is new and nothing ties it to the install, an automatic recording says so. It used to say nothing.
+- Receipts and removals count the packages of an `npm install`, like npm does. What stays in npm's download cache has
+  a line of its own, and no longer looks like a part of the install that was left behind.
 - `remove` says so if there is nobody to answer its question, such as when an agent runs it.
 - **Removed: the library of well-known tools**, and with it `list --library`. `remove` only reverses installs that
   `whatgotin` has recorded.
