@@ -106,6 +106,30 @@ nav { position: relative; z-index: 3; display: flex; align-items: center; justif
   .hero .paper { transform: translateY(-101%); }
 }
 
+/* The agent at work. */
+#agent { padding-block: 90px; }
+#agent .two { grid-template-columns: 3fr 2fr; align-items: end; }
+.switch .command { margin: 16px 0; padding: 14px 20px; border-radius: 14px; background: var(--raised); font-size: 17px; }
+.switch .command strong { color: var(--blue); }
+.scene { --tint: var(--blue); position: relative; height: 480px; margin-top: 44px; }
+.scene canvas { position: absolute; top: 0; left: calc(var(--side) * -1); width: calc(100% + 2 * var(--side)); height: 100%; }
+.out { position: absolute; left: calc(56% + 24px); top: 160px; width: 350px; overflow: hidden; }
+.out .paper { padding-top: 26px; transform: translateX(-102%); visibility: hidden; transition: transform 0.45s cubic-bezier(0.6, 0, 0.9, 0.5), visibility 0s 0.45s; }
+.out.on .paper { transform: none; visibility: visible; transition: transform 0.8s cubic-bezier(0.2, 0.9, 0.25, 1); }
+.jobs { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 18px; min-height: 60px; margin-top: 30px; }
+.jobs div { display: flex; flex-wrap: wrap; gap: 10px; }
+.jobs button { background: var(--mine); color: #ffffff; transition: background 0.3s, color 0.3s; }
+.jobs button:hover { background: #504c6c; }
+.jobs button[aria-pressed="true"] { background: #ffffff; color: var(--ink); }
+.result { margin-left: auto; }
+
+@media (max-width: 1060px) {
+  .scene { height: 650px; }
+  .out { left: 50%; top: 290px; width: min(350px, 100%); translate: -50% 0; }
+  .out .paper { transform: translateY(-102%); }
+  .out.on .paper { transform: none; }
+}
+
 /* The conversation. */
 #why .two { align-items: center; }
 .chat { align-self: start; padding: 26px; border-radius: 34px; background: #121118; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07); overflow: clip; }
@@ -172,6 +196,12 @@ footer a { display: inline-flex; align-items: center; min-height: 44px; }
   .paper .rows p { font-size: clamp(11px, 3.4vw, 14px); }
   .phone { display: block; margin-top: 24px; }
   .intro .kind { font-size: 16px; }
+  #agent .two { grid-template-columns: 1fr; }
+  .scene { margin-top: 40px; }
+  .jobs { min-height: 160px; align-content: start; }
+  .jobs div { gap: 8px; }
+  .jobs button { padding: 0 11px; font-size: 15px; }
+  .result { width: 100%; margin: 0; }
   .chat { padding: 14px; border-radius: 28px; }
   .msg { padding: 13px 18px; }
 }

@@ -1,6 +1,7 @@
 use super::{AS_ADMIN, expand, may_remove_key, needs_elevation, run, split_command};
 use super::{ItemKind, Scope, System, SystemItem, SystemState, UNKNOWN};
-use super::{only_known_keys, system_program, with_entry, without_entry};
+use super::{only_known_keys, store_apps, system_program, with_entry, without_entry};
+use crate::drives::{Drives, WINDOWS};
 use crate::group::Group;
 use crate::held::Folder;
 use crate::places::{is_inside, same_path};
@@ -16,6 +17,10 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use windows::Win32::Storage::FileSystem::{
+    GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, QueryDosDeviceW,
+};
+use windows::core::HSTRING;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
 use winreg::types::FromRegValue;
@@ -63,6 +68,7 @@ impl System for RealSystem {
             note(ItemKind::Startup, read_startup(base, items));
             note(ItemKind::RegistryKey, read_keys(base, items));
         }
+        note(ItemKind::InstalledProgram, read_store_apps(items));
         note(ItemKind::ScheduledTask, read_tasks(items));
         Ok(state)
     }
@@ -248,6 +254,48 @@ pub fn program_folders() -> [PathBuf; 3] {
     })
 }
 
+/// The disks that are always there. This only asks for their letters, so it doesn't wake up any.
+pub fn drives() -> Drives {
+    const FIXED: u32 = 3;
+    // SAFETY: takes nothing and can't fail.
+    let letters = unsafe { GetLogicalDrives() };
+    let there = (0..26u8).filter(|n| letters & (1 << n) != 0);
+    let names = there.map(|n| format!("{}:", char::from(b'A' + n)));
+    let is_built_in = |name: &String| {
+        let mut target = [0; 1024];
+        // SAFETY: both names outlive the calls, and the real length of `target` goes along.
+        let (kind, length) = unsafe {
+            let kind = GetDriveTypeW(&HSTRING::from(format!("{name}\\")));
+            (
+                kind,
+                QueryDosDeviceW(&HSTRING::from(name), Some(&mut target)),
+            )
+        };
+        let target = String::from_utf16_lossy(&target[..length as usize]);
+        // `subst` gives a folder a letter. What is in there would count twice.
+        kind == FIXED && !target.starts_with(r"\??\")
+    };
+    let tops = names
+        .filter(is_built_in)
+        .map(|name| format!("{name}\\").into());
+    Drives::new(tops.collect(), Vec::new(), &WINDOWS)
+}
+
+/// The number that a disk got when it was formatted. Google Drive and others pretend to be a
+/// built-in disk, but don't say that they have one of the systems that Windows can run from.
+pub fn number_of_disk(top: &Path) -> Option<u64> {
+    let (mut number, mut kind) = (0, [0; 32]);
+    // SAFETY: the name outlives the call, and so do the places to write to.
+    let known = unsafe {
+        let top = HSTRING::from(top.as_os_str());
+        GetVolumeInformationW(&top, None, Some(&mut number), None, None, Some(&mut kind))
+    };
+    known.ok()?;
+    let kind = String::from_utf16_lossy(&kind);
+    let kind = kind.trim_end_matches('\0');
+    ["NTFS", "ReFS"].contains(&kind).then_some(number.into())
+}
+
 /// Many uninstall commands only say `MsiExec.exe`. Any program can add to the PATH, so that comes
 /// after the folder of Windows.
 fn find_program(program: &str, path: &OsStr) -> Option<PathBuf> {
@@ -374,6 +422,13 @@ fn read_programs(base: &str, items: &mut BTreeSet<SystemItem>) -> io::Result<()>
         let value = value.join("\n").trim_end_matches('\n').to_string();
         items.insert(item(ItemKind::InstalledProgram, id, value));
     }
+    Ok(())
+}
+
+fn read_store_apps(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
+    const PACKAGES: &str = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    let shell = system_folder().join(r"WindowsPowerShell\v1.0\powershell.exe");
+    items.extend(store_apps(&subkeys(PACKAGES)?, &shell));
     Ok(())
 }
 

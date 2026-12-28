@@ -2,6 +2,43 @@
 
 <!-- The release only starts with a date here, as in: ## 0.1.0 (2026-12-31) -->
 
+## 0.2.0 (2026-12-29)
+
+- **Automatic receipts in Claude Code.** After `whatgotin auto on`, an install that it runs gets a receipt by
+  itself. It never changes or stops a command. `whatgotin auto off` ends it.
+- `start` and `stop` record everything in between, for installs with more than one command.
+- It looks at every built-in drive now, so it also finds `D:\Android` or `/srv/app`. What changed there is listed
+  as "Elsewhere". Only completely new folders can be removed, and `remove` asks about each one.
+- Much faster. On a laptop with 730,000 files and folders, each look at the computer took 4.3 seconds and now
+  takes 2.5. Comparing two of them took 6.4 seconds and now takes less than 0.1. The rest of the drives, with
+  170,000 more, adds less than a second.
+- A receipt says what can run without you starting it: when you sign in, at set times or in the background.
+- `show --markdown` prints a receipt for an issue or a chat, without your user name.
+- `owns ~/.zshrc` shows the lines that each install wrote there.
+- On macOS and Linux, jobs of cron are recorded and removed too.
+- Skills, commands and helpers for agents, such as in `~/.claude/skills`, are named one by one.
+- **An install inside a script is noticed too**: in shell, PowerShell and batch files, a `Makefile` or `justfile`,
+  `package.json`, and Python or JavaScript files that start other commands. Also if the agent writes the script and
+  runs it with the same command, or if the install is inside an `if`, a `try` or a loop.
+- Packages for a Node, Python or Ruby from fnm, mise, asdf, Volta, nvm-windows, pyenv, rbenv or conda, and those of
+  pnpm, Yarn and Bun, count as part of the install. So do extensions of VS Code and similar editors, and PowerShell
+  modules.
+- On Windows, apps from the Microsoft Store are recorded, and removed with Windows' own command.
+- If a browser is what you install, its folder is a part of the install.
+- A new folder right in your home folder needs a clue now, such as its name or a new PATH entry. It could be your own
+  work.
+- If something is new and nothing ties it to the install, an automatic recording says so. It used to say nothing.
+- Receipts and removals count the packages of an `npm install`, like npm does. What stays in npm's download cache has
+  a line of its own, and no longer looks like a part of the install that was left behind.
+- If you ask for a tool and its receipt has another name, you are told which one it is.
+- If you stop an install with Ctrl+C, you get a receipt of what it did until then. Before, that sometimes stopped
+  `whatgotin` as well, and the receipt was missing.
+- `remove` says so if there is nobody to answer its question, such as when an agent runs it.
+- **Removed: the library of well-known tools**, and with it `list --library`. `remove` only reverses installs that
+  `whatgotin` has recorded.
+- A command that is typed wrong now ends with the exit code 1 instead of 2. For Claude Code, 2 would mean that a
+  command may not run.
+
 ## 0.1.0 (2026-12-24)
 
 The first version, for Windows, macOS and Linux.

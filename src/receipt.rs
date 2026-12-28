@@ -18,6 +18,9 @@ pub const FORMAT: u32 = 1;
 pub struct Receipt {
     pub format: u32,
     pub name: String,
+    /// Who installed it, such as "Claude Code". Missing if you did, and in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     pub commands: Vec<String>,
     pub started_ms: i64,
     pub finished_ms: i64,
@@ -58,6 +61,10 @@ impl Receipt {
         let items = items.chain(&mut changes.items_unsure);
         for item in items.chain(&mut changes.items_removed) {
             item.value = hide_value(item, &item.value);
+            // A job of cron has its whole command in the name.
+            if item.kind == ItemKind::ScheduledTask {
+                item.id = hide(&item.id);
+            }
         }
         shown
     }
@@ -171,11 +178,33 @@ impl Store {
         Ok(!receipt.is_err_and(|e| e.kind() == ErrorKind::NotFound))
     }
 
+    /// The receipt of an install that brought something with this name.
+    fn with_a_part_called(&self, name: &str) -> Option<String> {
+        let is_it = |path: &Path| {
+            let part = path.file_name().unwrap_or_default().to_string_lossy();
+            part.trim_start_matches('.').eq_ignore_ascii_case(name)
+        };
+        let has_it = |other: &String| {
+            let receipt = self.load(other);
+            receipt.is_ok_and(|r| r.changes.added.iter().any(|tree| is_it(&tree.root)))
+        };
+        self.names().ok()?.into_iter().find(has_it)
+    }
+
     pub fn load(&self, name: &str) -> anyhow::Result<Receipt> {
         self.refuse_links_of(name)?;
         let text = match fs::read(self.folder(name).join("receipt.json")) {
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                bail!("there is no receipt called \"{name}\". See them all with: {APP} list")
+                if let Some(other) = self.with_a_part_called(name) {
+                    bail!(
+                        "there is no receipt called \"{name}\". It is in the receipt \"{other}\", so \
+                         use that name instead"
+                    );
+                }
+                bail!(
+                    "there is no receipt called \"{name}\", and {APP} only knows installs that it has \
+                     recorded. See them all with: {APP} list"
+                )
             }
             other => other.with_context(|| format!("can't open the receipt \"{name}\""))?,
         };
@@ -369,6 +398,7 @@ mod tests {
         Receipt {
             format: FORMAT,
             name: name.into(),
+            by: None,
             commands: vec!["install demo".into()],
             started_ms,
             finished_ms: started_ms + 10,

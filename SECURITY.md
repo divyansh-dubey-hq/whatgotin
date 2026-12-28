@@ -17,7 +17,6 @@ these are security problems:
   themselves, for example with a changed receipt, a link or a swapped folder.
 - A removal does something that wasn't in the list you agreed to, or the list hides a part of it.
 - With `--yes`, something goes that may be yours.
-- A file in the [library](library) names something that doesn't belong to its tool.
 - `whatgotin` shows a password that it says it hides, or goes online.
 
 These are known, and described under [Limits](README.md#limits):

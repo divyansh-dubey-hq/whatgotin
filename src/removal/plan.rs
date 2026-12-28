@@ -5,6 +5,7 @@ use super::lines::cut;
 use crate::belongs::is_shared;
 use crate::changes::{AddedTree, Changes, Edit, KeysInside, SettingsEdit, Snapshot};
 use crate::changes::{copies, hash, settings_edit};
+use crate::downloads::{self, Downloads};
 use crate::places::{Guard, Places, Refusal, is_inside, path_key, same_path};
 use crate::receipt::{Receipt, Store};
 use crate::snapshot::{Entry, Kind};
@@ -12,6 +13,7 @@ use crate::ssh::{self, Difference};
 use crate::system::{ItemKind, Scope, System, SystemItem, is_in_key};
 use crate::system::{has_whole_path, join_command, split_command};
 use crate::system::{may_remove_item, may_remove_key, may_remove_path_entry};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -105,10 +107,10 @@ pub enum KeepReason {
     HoldsUnknownKeys,
     /// It couldn't be opened during the install, so there is no telling what is new in it.
     MayHaveChanged,
-    /// Only the library says that this belongs to the tool.
-    MayBeYours,
-    /// A link where the library has a program, but it leads to something else.
-    LinkTo(PathBuf),
+    /// It isn't in a watched place, so it needs a yes of its own.
+    Elsewhere {
+        declined: bool,
+    },
 }
 
 impl KeepReason {
@@ -123,6 +125,7 @@ impl KeepReason {
                 | WrongBackup
                 | LeadsElsewhere
                 | Uninstaller { .. }
+                | Elsewhere { declined: false }
         )
     }
 }
@@ -151,12 +154,14 @@ pub struct RemovalPlan {
     pub kept: Vec<Kept>,
     /// What the install replaced without a copy, and is no longer there.
     pub lost: Vec<Thing>,
+    /// Changes in the caches of package managers.
+    pub downloads: Downloads,
     /// How many changes are probably from other programs.
     pub unsure: usize,
+    /// How many changes on the disks are maybe your own work.
+    pub elsewhere: usize,
     /// What steps change in a settings file, to show it.
     pub edits: Vec<(Step, Vec<Edit>)>,
-    /// Nobody recorded the install, so this can't be complete.
-    pub from_library: bool,
 }
 
 impl RemovalPlan {
@@ -256,6 +261,17 @@ impl RemovalPlan {
         }
     }
 
+    /// Notes which new folders elsewhere you wanted to keep.
+    pub fn note_declined(&mut self, folders: &[PathBuf]) {
+        for kept in &mut self.kept {
+            if let (Thing::Path(path), KeepReason::Elsewhere { declined }) =
+                (&kept.what, &mut kept.reason)
+            {
+                *declined = folders.contains(path);
+            }
+        }
+    }
+
     pub fn keep(&mut self, what: Thing, reason: KeepReason) {
         self.kept.push(Kept {
             what,
@@ -274,8 +290,11 @@ pub fn plan(
     approved: &[PathBuf],
 ) -> RemovalPlan {
     let changes = &receipt.changes;
+    let (downloads, unsure) = downloads::sort_out(&changes.unsure, &places.roots[0]);
     let mut plan = RemovalPlan {
-        unsure: changes.unsure.len() + changes.items_unsure.len(),
+        unsure: unsure.len() + changes.items_unsure.len(),
+        downloads,
+        elsewhere: changes.elsewhere.others(),
         ..RemovalPlan::default()
     };
     let mut settings = RemovalPlan::default();
@@ -284,19 +303,13 @@ pub fn plan(
     }
 
     let look = Look {
-        now: now
-            .files
-            .entries
-            .iter()
-            .map(|(p, e)| (key(p), (p.as_path(), *e)))
-            .collect(),
+        now: that_matter(changes, now),
         unreadable: &now.files.unreadable,
         shared: others
             .iter()
             .flat_map(|r| {
-                r.changes
-                    .added
-                    .iter()
+                let trees = r.changes.added.iter().chain(&r.changes.elsewhere.folders);
+                trees
                     .flat_map(|t| &t.entries)
                     .map(|(p, _)| (key(p), r.name.as_str()))
             })
@@ -316,6 +329,9 @@ pub fn plan(
     };
     for tree in &changes.added {
         plan_tree(tree, &look, &mut plan);
+    }
+    for tree in &changes.elsewhere.folders {
+        plan_elsewhere(tree, &look, &mut plan);
     }
     for path in &changes.changed {
         let thing = Thing::Path(path.clone());
@@ -378,6 +394,22 @@ fn key(path: &Path) -> PathBuf {
     path_key(path).into()
 }
 
+/// The files that this receipt could be about, in any spelling. There are many hundred thousand
+/// others.
+fn that_matter<'a>(changes: &Changes, now: &'a Snapshot) -> BTreeMap<PathBuf, (&'a Path, Entry)> {
+    let trees = changes.added.iter().chain(&changes.elsewhere.folders);
+    let roots = trees.map(|tree| &tree.root);
+    let roots = roots.chain(&changes.changed).chain(&changes.closed);
+    let roots: HashSet<PathBuf> = roots.map(|path| key(path)).collect();
+    let all = now.files.entries.par_iter().filter_map(|(path, entry)| {
+        let key = key(path);
+        let is_wanted = key.ancestors().any(|folder| roots.contains(folder));
+        is_wanted.then_some((key, (path.as_path(), *entry)))
+    });
+    // A tree is quicker to build from a list that is in order.
+    all.collect::<Vec<_>>().into_iter().collect()
+}
+
 struct Look<'a> {
     now: BTreeMap<PathBuf, (&'a Path, Entry)>,
     unreadable: &'a [PathBuf],
@@ -396,6 +428,29 @@ impl Look<'_> {
         let mut unreadable = self.unreadable.iter();
         unreadable.any(|folder| is_inside(path, folder))
     }
+}
+
+/// Your own work is on the same disks, so nothing goes there that you haven't agreed to by name.
+fn plan_elsewhere(tree: &AddedTree, look: &Look, plan: &mut RemovalPlan) {
+    let root = &tree.root;
+    let mut agreed = look.places.drives.agreed.iter();
+    if agreed.any(|folder| same_path(folder, root)) {
+        return plan_tree(tree, look, plan);
+    }
+    let reason = match look.guard.may_ask(root) {
+        Err(refusal) => KeepReason::Refused(refusal),
+        Ok(()) if look.is_unreadable(root) => KeepReason::Unreadable,
+        Ok(()) if look.now.contains_key(&key(root)) => KeepReason::Elsewhere { declined: false },
+        Ok(()) => return,
+    };
+    let start = key(root);
+    let here = look.now.range(start.clone()..);
+    let here = here.take_while(|(k, _)| k.starts_with(&start));
+    plan.kept.push(Kept {
+        what: Thing::Path(root.clone()),
+        reason,
+        bytes: here.map(|(_, (_, entry))| entry.size).sum(),
+    });
 }
 
 fn plan_tree(tree: &AddedTree, look: &Look, plan: &mut RemovalPlan) {
@@ -666,6 +721,11 @@ fn plan_system(receipt: &Receipt, now: &Snapshot, others: &[Receipt], plan: &mut
         }
         // What this computer says now, not what the receipt says.
         let Some(real) = current.get(&id(item)) else {
+            // Only an administrator can look, so it may well be there. This makes the removal ask
+            // for admin rights, instead of saying that all is gone.
+            if item.kind == ItemKind::ScheduledTask && item.needs_admin() && !now.admin {
+                plan.steps.push(Step::RemoveItem(item.clone()));
+            }
             continue;
         };
         let thing = Thing::Item((*real).clone());
@@ -831,6 +891,31 @@ mod tests {
                 pc.write(&format!("home/.nvm/{file}"), "12345");
             }
         })
+    }
+
+    #[test]
+    fn a_job_of_the_administrator_is_not_called_gone() {
+        let pc = Pc::new();
+        let mut receipt = pc.install("demo", || pc.write("home/.demo/x", "1"));
+        let job = SystemItem {
+            kind: ItemKind::ScheduledTask,
+            id: "root's cron @daily /opt/demo/x".into(),
+            value: "/opt/demo/x".into(),
+        };
+        receipt.changes.items_added = vec![job.clone()];
+        let mut now = pc.take();
+        now.admin = false;
+        let step = Step::RemoveItem(job.clone());
+        let has_step = |now: &Snapshot| {
+            let plan = plan(&receipt, now, &[], &pc.places, &[]);
+            (plan.steps.contains(&step), plan.needs_admin(&pc.places))
+        };
+        assert_eq!(has_step(&now), (true, true));
+        // An administrator sees that it isn't there.
+        now.admin = true;
+        assert_eq!(has_step(&now), (false, false));
+        now.system.items.insert(job);
+        assert_eq!(has_step(&now), (true, true));
     }
 
     #[test]

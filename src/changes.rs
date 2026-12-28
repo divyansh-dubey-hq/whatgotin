@@ -1,6 +1,12 @@
 //! Compares two snapshots and separates the install's work from everything else.
-use crate::belongs::{Clues, belongs, browser_folders, class_name, is_shared, own_folders};
+use crate::belongs::{
+    Clues, belongs, browser_folders, class_name, could_be_a_program, folders_with_a_clue,
+    is_shared, own_folders,
+};
+use crate::elsewhere::{self, Elsewhere, Found};
 use crate::held;
+use crate::installs::Reach;
+use crate::listing::Listing;
 use crate::places::{Places, is_inside, path_key};
 use crate::snapshot::{Entry, Files, Kind, list_files, modified_ms};
 use crate::ssh;
@@ -136,6 +142,9 @@ pub struct Changes {
     pub closed: Vec<PathBuf>,
     /// Files that decide who can sign in with SSH. They are shown, and never changed back.
     pub ssh: ssh::Changes,
+    /// What isn't in a watched place.
+    #[serde(skip_serializing_if = "Elsewhere::is_empty")]
+    pub elsewhere: Elsewhere,
 }
 
 /// What helps tell the tool's files apart from those of other programs.
@@ -154,8 +163,27 @@ pub fn now_ms() -> i64 {
 }
 
 pub fn take(places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
+    take_within(Reach::Everything, places, system)
+}
+
+impl Snapshot {
+    pub fn to_bytes(&self) -> anyhow::Result<Vec<u8>> {
+        Ok(postcard::to_stdvec(self)?)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Snapshot> {
+        Ok(postcard::from_bytes(bytes)?)
+    }
+}
+
+/// Lists the files only if everything is within reach.
+pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
     let taken_ms = now_ms();
-    let (mut files, state) = rayon::join(|| list_files(places), || system.read());
+    let list = || match reach {
+        Reach::Everything => list_files(places),
+        Reach::Settings | Reach::Nothing => Files::default(),
+    };
+    let (mut files, state) = rayon::join(list, || system.read());
     let admin = system.is_admin();
     let (mut settings, mut unread) = (BTreeMap::new(), BTreeMap::new());
     for path in &places.settings_files {
@@ -214,8 +242,6 @@ pub fn look_into_new_keys(before: &Snapshot, after: &mut Snapshot, system: &dyn 
 
 pub fn compare(before: &Snapshot, after: &Snapshot, own: &Own, places: &Places) -> Changes {
     let mut changes = Changes::default();
-    compare_files(before, after, own, places, &mut changes);
-    changes.closed = closed(before, after, places);
     let paths: BTreeSet<_> = before
         .settings
         .keys()
@@ -229,6 +255,10 @@ pub fn compare(before: &Snapshot, after: &Snapshot, own: &Own, places: &Places) 
             None => {}
         }
     }
+    let clues = elsewhere::Clues::new(before, after, &changes.settings);
+    let elsewhere = compare_files(before, after, own, &clues, places, &mut changes);
+    changes.closed = closed(before, after, places);
+    changes.elsewhere = Elsewhere::new(elsewhere, before, after, own, &clues, places);
     compare_system(before, after, own, places, &mut changes);
     changes.ssh = ssh::compare(&before.ssh, &after.ssh);
     changes
@@ -265,13 +295,15 @@ fn closed(before: &Snapshot, after: &Snapshot, places: &Places) -> Vec<PathBuf> 
     all.into_iter().cloned().collect()
 }
 
+/// Returns what isn't in a watched place.
 fn compare_files(
     before: &Snapshot,
     after: &Snapshot,
     own: &Own,
+    clues: &elsewhere::Clues,
     places: &Places,
     out: &mut Changes,
-) {
+) -> Found {
     let settings: HashSet<String> = places.settings_files.iter().map(|p| path_key(p)).collect();
     let (old, new) = (&before.files.entries, &after.files.entries);
     let unreadable_in = |shot: &Snapshot, path: &Path| {
@@ -279,20 +311,26 @@ fn compare_files(
         folders.find(|folder| is_inside(path, folder)).cloned()
     };
 
-    let mut gone: HashMap<String, (&PathBuf, &Entry)> = old
-        .iter()
-        .filter(|(path, _)| !new.contains_key(*path))
+    let mut elsewhere = Found::default();
+    let is_unseen =
+        |path: &Path| places.is_elsewhere(path) && !is_on_same_disk(path, before, after);
+
+    let (gone, different) = Listing::compare(old, new);
+    let mut gone: HashMap<String, (&PathBuf, &Entry)> = gone
+        .into_iter()
+        .filter(|(path, _)| !is_unseen(path))
         .map(|(path, entry)| (path_key(path), (path, entry)))
         .collect();
     let mut trees: Vec<(PathBuf, Vec<(PathBuf, Entry)>)> = Vec::new();
     let mut changed: Vec<&PathBuf> = Vec::new();
 
     // Paths are sorted, so a folder always comes right before its contents.
-    for (path, entry) in new {
-        let was = old
-            .get(path)
-            // The same path with different capitals is not a new one.
-            .or_else(|| gone.remove(&path_key(path)).map(|(_, e)| e));
+    for (path, entry, was) in different {
+        if is_unseen(path) {
+            continue;
+        }
+        // The same path with different capitals is not a new one.
+        let was = was.or_else(|| gone.remove(&path_key(path)).map(|(_, e)| e));
         if was == Some(entry) || settings.contains(&path_key(path)) {
             continue;
         }
@@ -317,11 +355,39 @@ fn compare_files(
         }
     }
 
+    // What a file is still like after someone has moved it.
+    let id = |path: &Path, entry: &Entry| {
+        let is_file = entry.kind == Kind::File && entry.size > 0;
+        let name = path.file_name().map(|name| name.to_os_string());
+        is_file.then_some((name, entry.size, entry.modified_ms))
+    };
+    let had = gone.values().filter_map(|(path, entry)| id(path, entry));
+    let had: HashSet<_> = had.collect();
+    let is_mine = |(path, entry): &(PathBuf, Entry)| {
+        !had.is_empty() && id(path, entry).is_some_and(|id| had.contains(&id))
+    };
+    let new = trees.iter().flat_map(|(_, entries)| entries);
+    let folders = new.filter(|(_, entry)| entry.kind == Kind::Dir);
+    let folders = folders.map(|(path, _)| path);
+    let leads_into = |folder: &Path| clues.lead_into(folder);
+    let clear = folders_with_a_clue(folders, leads_into, &clues.programs(), own, places);
+    let own = &Own {
+        names: own.names.clone(),
+        folders: [&own.folders[..], &clear].concat(),
+    };
     for (root, entries) in trees {
-        sort_out(root, entries, own, places, out);
+        if !places.is_elsewhere(&root) {
+            sort_out(root, entries, own, places, out);
+        } else if entries.iter().any(is_mine) {
+            elsewhere.moved.push(root);
+        } else {
+            elsewhere.trees.push(AddedTree::new(root, entries));
+        }
     }
     for path in changed {
-        if belongs(path, false, own, places) {
+        if places.is_elsewhere(path) {
+            elsewhere.changed.push(path.clone());
+        } else if belongs(path, false, own, places) {
             out.changed.push(path.clone());
         } else {
             out.unsure.push(path.clone());
@@ -330,6 +396,14 @@ fn compare_files(
     let mut gone: Vec<_> = gone.into_values().collect();
     gone.sort_by_key(|(path, _)| *path);
     for (path, entry) in gone {
+        if places.is_elsewhere(path) {
+            let deleted = &mut elsewhere.deleted;
+            let known = deleted.last().is_some_and(|d| path.starts_with(d));
+            if !known && unreadable_in(after, path).is_none() {
+                deleted.push(path.clone());
+            }
+            continue;
+        }
         let known = out.deleted.last().is_some_and(|d| path.starts_with(d));
         if !known
             && !settings.contains(&path_key(path))
@@ -339,6 +413,17 @@ fn compare_files(
             out.deleted.push(path.clone());
         }
     }
+    elsewhere
+}
+
+/// Whether both looks have seen the disk that this is on. If not, everything there would look new, or
+/// gone.
+fn is_on_same_disk(path: &Path, before: &Snapshot, after: &Snapshot) -> bool {
+    let (old, new) = (&before.files.drives, &after.files.drives);
+    let around = old.keys().chain(new.keys());
+    let around = around.filter(|top| is_inside(path, top));
+    let top = around.max_by_key(|top| top.components().count());
+    top.is_some_and(|top| old.get(top).is_some() && old.get(top) == new.get(top))
 }
 
 /// Decides about a new folder as a whole, unless many programs share it, such as `.config`. Then
@@ -466,9 +551,57 @@ pub fn copies(path: &[(Scope, String)], entry: &(Scope, String)) -> usize {
 }
 
 impl Changes {
+    /// New folders that nobody can put down to the install, but that look like one.
+    pub fn unclear(&self, after: &Snapshot, places: &Places) -> Vec<PathBuf> {
+        let files = &after.files.entries;
+        let is_folder = |path: &&PathBuf| files.get(path).is_some_and(|e| e.kind == Kind::Dir);
+        let could_be = |path: &&PathBuf| {
+            let mut inside = files.below(path).iter();
+            inside.any(|(path, entry)| entry.kind != Kind::Dir && could_be_a_program(path, places))
+        };
+        let folders = self.unsure.iter().filter(is_folder);
+        folders.filter(could_be).cloned().collect()
+    }
+
+    /// Whether nothing of this can be put down to the install.
+    pub fn is_nothing(&self) -> bool {
+        let Changes {
+            added,
+            settings,
+            changed,
+            deleted,
+            path_added,
+            path_removed,
+            path_before: _,
+            items_added,
+            items_removed,
+            items_changed,
+            items_checked: _,
+            keys_inside: _,
+            unsure: _,
+            items_unsure: _,
+            not_checked: _,
+            closed: _,
+            ssh,
+            elsewhere,
+        } = self;
+        added.is_empty()
+            && settings.is_empty()
+            && [changed, deleted].iter().all(|paths| paths.is_empty())
+            && [path_added, path_removed]
+                .iter()
+                .all(|entries| entries.is_empty())
+            && [items_added, items_removed]
+                .iter()
+                .all(|items| items.is_empty())
+            && items_changed.is_empty()
+            && ssh.is_empty()
+            && elsewhere.folders.is_empty()
+    }
+
     /// New folders that belong to the tool alone. A later run may count on those.
     pub fn own_folders(&self, places: &Places) -> Vec<PathBuf> {
-        own_folders(&self.added, places)
+        own_folders(self.added.iter().chain(&self.elsewhere.folders), places)
     }
 
     /// Receipts of older versions blame every system item on the install. This asks for the clues
@@ -479,7 +612,8 @@ impl Changes {
             folders: Vec::new(),
         };
         let added = std::mem::take(&mut self.items_added);
-        let clues = Clues::new(&own, &self.added, &added, places);
+        let trees = self.added.iter().chain(&self.elsewhere.folders);
+        let clues = Clues::new(&own, trees, &added, places);
         let known = &self.items_checked;
         let is_ours = |item: &SystemItem| {
             known.contains(&(item.kind, item.id.clone())) || clues.is_ours(item)
@@ -511,22 +645,33 @@ impl Changes {
     /// `before` and `after` belong to the later one.
     pub fn merge(
         &mut self,
-        new: Changes,
+        mut new: Changes,
         first: &BTreeMap<PathBuf, Vec<u8>>,
         before: &Snapshot,
         after: &Snapshot,
     ) {
-        for path in new.deleted {
-            let known = self.tree_of(&path).map(|tree| {
-                tree.entries.retain(|(p, _)| !p.starts_with(&path));
-                tree.count_bytes();
-            });
-            if known.is_none() {
-                self.deleted.push(path);
+        let elsewhere = &mut new.elsewhere;
+        for (deleted, all) in [
+            (&mut new.deleted, &mut self.deleted),
+            (&mut elsewhere.deleted, &mut self.elsewhere.deleted),
+        ] {
+            for path in std::mem::take(deleted) {
+                let mut trees = self.added.iter_mut().chain(&mut self.elsewhere.folders);
+                match trees.find(|tree| is_inside(&path, &tree.root)) {
+                    Some(tree) => {
+                        tree.entries.retain(|(p, _)| !p.starts_with(&path));
+                        tree.count_bytes();
+                    }
+                    None => all.push(path),
+                }
             }
         }
-        self.added.retain(|tree| !tree.entries.is_empty());
-        for path in new.changed {
+        for trees in [&mut self.added, &mut self.elsewhere.folders] {
+            trees.retain(|tree| !tree.entries.is_empty());
+        }
+        let changed = new.changed.into_iter().map(|path| (path, false));
+        let other = std::mem::take(&mut elsewhere.changed).into_iter();
+        for (path, is_elsewhere) in changed.chain(other.map(|path| (path, true))) {
             let entry = after.files.entries.get(&path);
             let was = before.files.entries.get(&path);
             let known = self.tree_of(&path).and_then(|tree| tree.find(&path));
@@ -536,26 +681,41 @@ impl Changes {
                 if was == Some(old) {
                     *old = *new;
                 }
-            } else if !self.changed.contains(&path) {
-                self.changed.push(path);
-            }
-        }
-        for tree in new.added {
-            match self.tree_of(&tree.root) {
-                Some(known) => {
-                    known.entries.retain(|(p, _)| !p.starts_with(&tree.root));
-                    known.entries.extend(tree.entries);
-                }
-                None => {
-                    self.added.retain(|old| !old.root.starts_with(&tree.root));
-                    self.added.push(tree);
+            } else {
+                let all = match is_elsewhere {
+                    true => &mut self.elsewhere.changed,
+                    false => &mut self.changed,
+                };
+                if !all.contains(&path) {
+                    all.push(path);
                 }
             }
         }
-        for tree in &mut self.added {
-            tree.entries.sort_by(|a, b| a.0.cmp(&b.0));
-            tree.count_bytes();
+        for (new, all) in [
+            (new.added, &mut self.added),
+            (
+                std::mem::take(&mut elsewhere.folders),
+                &mut self.elsewhere.folders,
+            ),
+        ] {
+            for tree in new {
+                match all.iter_mut().find(|old| is_inside(&tree.root, &old.root)) {
+                    Some(known) => {
+                        known.entries.retain(|(p, _)| !p.starts_with(&tree.root));
+                        known.entries.extend(tree.entries);
+                    }
+                    None => {
+                        all.retain(|old| !old.root.starts_with(&tree.root));
+                        all.push(tree);
+                    }
+                }
+            }
+            for tree in all {
+                tree.entries.sort_by(|a, b| a.0.cmp(&b.0));
+                tree.count_bytes();
+            }
         }
+        self.elsewhere.merge(new.elsewhere);
         for edit in new.settings {
             let Some(at) = self.settings.iter().position(|old| old.path == edit.path) else {
                 self.settings.push(edit);
@@ -688,7 +848,8 @@ impl Changes {
     }
 
     fn tree_of(&mut self, path: &Path) -> Option<&mut AddedTree> {
-        self.added.iter_mut().find(|t| is_inside(path, &t.root))
+        let mut trees = self.added.iter_mut().chain(&mut self.elsewhere.folders);
+        trees.find(|t| is_inside(path, &t.root))
     }
 }
 
@@ -775,9 +936,11 @@ fn compare_system(
             .collect()
     };
     let (old, new) = (values(before), values(after));
-    let added = only_in(after, &old, &skip);
+    let mut added = only_in(after, &old, &skip);
+    added.retain(|item| before.looked_for(item));
     let mut removed = only_in(before, &new, &skip);
-    let clues = Clues::new(own, &out.added, &added, places);
+    let trees = out.added.iter().chain(&out.elsewhere.folders);
+    let clues = Clues::new(own, trees, &added, places);
     let (mut ours, mut others): (Vec<_>, Vec<_>) =
         added.into_iter().partition(|item| clues.is_ours(item));
     // A new key can be another program's, or everyone's, with one of the install's own in it.
@@ -967,6 +1130,109 @@ mod tests {
         let changes = pc.changes(&before, &[]);
         assert!(!changes.settings[0].existed());
         assert!(changes.added.is_empty() && changes.unsure.is_empty());
+    }
+
+    /// Without a clue, a new folder of yours would go to the trash with the install.
+    #[test]
+    fn a_new_folder_in_your_home_folder_needs_a_clue() {
+        let pc = Pc::new();
+        let before = pc.take();
+        pc.write("home/holiday/photo.jpg", "mine");
+        pc.write("home/sdk-tools/bin/x", "1");
+        pc.write("home/runner/x", "1");
+        pc.write(
+            "home/.bashrc",
+            &format!("export RUNNER={}\n", pc.path("home/runner").display()),
+        );
+        let entry = pc.path("home/sdk-tools/bin").display().to_string();
+        let state = SystemState {
+            path: vec![(Scope::User, entry)],
+            ..SystemState::default()
+        };
+        pc.system.write(&state).unwrap();
+        let changes = pc.changes(&before, &["demo"]);
+        let roots: Vec<_> = changes.added.iter().map(|tree| tree.root.clone()).collect();
+        assert_eq!(roots, [pc.path("home/runner"), pc.path("home/sdk-tools")]);
+        assert_eq!(changes.unsure, [pc.path("home/holiday")]);
+    }
+
+    /// Windows brings new ones by itself too, and what a Store app comes with has other names.
+    #[test]
+    fn a_store_app_needs_the_name_of_the_install() {
+        let pc = Pc::new();
+        let [app, helper, other] = [
+            "5319275A.WhatsAppDesktop_cv1g1gvanyjgm",
+            "Microsoft.VCLibs.140.00_8wekyb3d8bbwe",
+            "Other_8wekyb3d8bbwe",
+        ];
+        let folder = |name: &str| pc.path(&format!("home/AppData/Local/Packages/{name}"));
+        let item = |family: &str| SystemItem {
+            kind: ItemKind::InstalledProgram,
+            id: format!("store:{family}"),
+            value: format!("{family}\nuninstall {family}"),
+        };
+        let with = |families: &[&str]| SystemState {
+            items: families.iter().map(|family| item(family)).collect(),
+            ..SystemState::default()
+        };
+        pc.write("home/AppData/Local/Packages/Other_8wekyb3d8bbwe/x", "old");
+        let from_older_version = pc.take();
+        pc.system.write(&with(&[other])).unwrap();
+        let before = pc.take();
+        for name in [app, helper] {
+            pc.write(&format!("home/AppData/Local/Packages/{name}/x"), "1");
+        }
+        pc.system.write(&with(&[other, app, helper])).unwrap();
+        let changes = pc.changes(&before, &["whatsapp"]);
+        let roots: Vec<_> = changes.added.iter().map(|tree| tree.root.clone()).collect();
+        assert_eq!(roots, [folder(app)]);
+        assert_eq!(changes.unsure, [folder(helper)]);
+        assert_eq!(changes.items_added, [item(app)]);
+        assert_eq!(changes.items_unsure, [item(helper)]);
+
+        // An older version didn't look at those, so nobody knows which of them are new.
+        let changes = pc.changes(&from_older_version, &["whatsapp"]);
+        assert!(changes.items_added.is_empty(), "{:?}", changes.items_added);
+        assert!(
+            changes.items_unsure.is_empty(),
+            "{:?}",
+            changes.items_unsure
+        );
+        assert!(changes.added.is_empty());
+    }
+
+    /// Browsers write all the time, but not if one of them is what gets installed.
+    #[test]
+    fn a_browser_can_be_the_install() {
+        let pc = Pc::new();
+        pc.write("home/AppData/Local/Mozilla/Firefox/x", "old");
+        let before = pc.take();
+        pc.write(
+            "home/AppData/Local/Google/Chrome/Application/chrome.exe",
+            "1",
+        );
+        pc.write("home/AppData/Local/Mozilla/Firefox/cache2", "1");
+        let noise = pc.changes(&before, &["demo"]);
+        assert!(noise.added.is_empty(), "{:?}", noise.added);
+        let folder = pc.path("home/AppData/Local/Google/Chrome/Application");
+        let program = SystemItem {
+            kind: ItemKind::InstalledProgram,
+            id: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Google Chrome".into(),
+            value: format!("Google Chrome\n\n{}", folder.display()),
+        };
+        let state = SystemState {
+            items: [program].into(),
+            ..SystemState::default()
+        };
+        pc.system.write(&state).unwrap();
+        let changes = pc.changes(&before, &["chromesetup"]);
+        let roots: Vec<_> = changes.added.iter().map(|tree| tree.root.clone()).collect();
+        assert_eq!(roots, [pc.path("home/AppData/Local/Google")]);
+        assert_eq!(changes.items_added.len(), 1);
+        assert_eq!(
+            changes.unsure,
+            [pc.path("home/AppData/Local/Mozilla/Firefox/cache2")]
+        );
     }
 
     #[test]

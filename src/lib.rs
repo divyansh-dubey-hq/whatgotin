@@ -1,16 +1,27 @@
+pub mod auto;
 pub mod belongs;
 pub mod changes;
 pub mod cli;
+pub mod downloads;
+pub mod drives;
+pub mod elsewhere;
+pub mod extensions;
 #[cfg(windows)]
 mod group;
 pub mod held;
-pub mod library;
+pub mod hook;
+pub mod installs;
+mod json_text;
+pub mod listing;
+pub mod open;
 pub mod owns;
+pub mod pending;
 pub mod places;
 pub mod receipt;
 pub mod removal;
 pub mod report;
 pub mod run;
+pub mod scripts;
 pub mod secrets;
 pub mod setup;
 pub mod snapshot;

@@ -1,10 +1,16 @@
 use super::unix::{self, names_in, plain_name};
-use super::{ItemKind, Scope, System, SystemItem, SystemState, run, sudo};
+use super::{ItemKind, Scope, System, SystemItem, SystemState, cron, run, sudo};
+use crate::drives::{Drives, MACOS};
 use crate::held;
 use anyhow::bail;
 use std::path::{Path, PathBuf};
 
 pub struct RealSystem;
+
+/// All others are in `/Volumes`, together with sticks and network drives.
+pub fn drives() -> Drives {
+    Drives::new(vec!["/".into()], Vec::new(), &MACOS)
+}
 
 const HOMEBREW: [&str; 2] = ["/opt/homebrew", "/usr/local"];
 
@@ -59,6 +65,7 @@ impl System for RealSystem {
                 }
             }
         }
+        cron::read(&mut state);
         Ok(state)
     }
 
@@ -74,7 +81,7 @@ impl System for RealSystem {
         bail!("{entry}: PATH is set by settings files on macOS")
     }
 
-    fn remove_item(&mut self, item: &SystemItem, _backup_dir: &Path) -> anyhow::Result<()> {
+    fn remove_item(&mut self, item: &SystemItem, backup_dir: &Path) -> anyhow::Result<()> {
         match item.kind {
             // Stops it now. Its file is removed along with the other files.
             ItemKind::Startup => {
@@ -125,6 +132,7 @@ impl System for RealSystem {
                 };
                 run("sudo", &[&["-H", "-u", &user.name], &args[..]].concat())
             }
+            ItemKind::ScheduledTask => cron::remove(item, backup_dir),
             _ => bail!("{} can't be removed on macOS", item.id),
         }
     }

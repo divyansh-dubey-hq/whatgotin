@@ -123,7 +123,7 @@ pub fn top_folder(folder: &Path, mounts: &str) -> PathBuf {
 }
 
 /// Spaces and a few others are written like `\040` in there.
-fn decode_mount(text: &str) -> String {
+pub fn decode_mount(text: &str) -> String {
     let mut parts = text.split('\\');
     let mut whole = parts.next().unwrap_or_default().to_string();
     for part in parts {

@@ -13,6 +13,15 @@ pub struct Pc {
     pub system: FakeSystem,
 }
 
+/// A removal goes to the home folder first, and Windows never deletes a folder that a program is in.
+impl Drop for Pc {
+    fn drop(&mut self) {
+        if std::env::current_dir().is_ok_and(|here| here.starts_with(self.dir.path())) {
+            let _ = std::env::set_current_dir(env!("CARGO_MANIFEST_DIR"));
+        }
+    }
+}
+
 impl Pc {
     pub fn new() -> Pc {
         let dir = tempfile::tempdir().unwrap();
@@ -57,6 +66,7 @@ impl Pc {
         Receipt {
             format: FORMAT,
             name: name.into(),
+            by: None,
             commands: vec!["install".into()],
             started_ms: 0,
             finished_ms: 1,

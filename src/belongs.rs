@@ -6,7 +6,7 @@ use crate::changes::{AddedTree, Own};
 use crate::places::{Places, is_inside, same_path};
 use crate::run::COMMON;
 use crate::snapshot::{Entry, Kind};
-use crate::system::{ItemKind, SystemItem, expand, service_programs};
+use crate::system::{ItemKind, STORE, SystemItem, expand, service_programs};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -16,21 +16,37 @@ use std::path::{Path, PathBuf};
 const HOME_SHELVES: &[&str] = &[
     "",
     "appdata/local",
+    "appdata/local/github cli/extensions",
     "appdata/local/programs",
+    "appdata/local/volta/tools/image/packages",
+    "appdata/local/yarn/data/global/node_modules",
     "appdata/locallow",
     "appdata/roaming",
+    "appdata/roaming/composer/vendor",
     "appdata/roaming/npm/node_modules",
     "appdata/roaming/uv/tools",
+    ".agents/skills",
+    ".bun/install/global/node_modules",
+    ".claude/skills",
+    ".codex/skills",
+    ".composer/vendor",
     ".config",
+    ".config/composer/vendor",
+    ".config/yarn/global/node_modules",
+    ".dotnet/tools/.store",
+    ".krew/store",
     ".local",
     ".local/lib",
+    ".local/lib/node_modules",
     ".local/share",
+    ".local/share/gh/extensions",
     ".local/share/pipx/venvs",
     ".local/share/uv/tools",
     ".local/state",
-    ".npm-global/lib/node_modules",
-    ".nvm/versions/node/*/lib/node_modules",
     ".pyenv/versions",
+    ".volta/tools/image/packages",
+    "documents/powershell/modules",
+    "documents/windowspowershell/modules",
     "library",
     "library/application support",
     "pipx/venvs",
@@ -40,34 +56,107 @@ const HOME_SHELVES: &[&str] = &[
 const HOME_LAUNCHERS: &[&str] = &[
     "appdata/local/microsoft/winget/links",
     "appdata/local/microsoft/winget/packages",
-    "appdata/local/programs/python/*/lib/site-packages",
-    "appdata/local/programs/python/*/scripts",
+    "appdata/local/volta/bin",
+    "appdata/local/volta/tools/user/bins",
+    "appdata/local/volta/tools/user/packages",
+    "appdata/local/yarn/bin",
+    "appdata/roaming/composer/vendor/bin",
     "appdata/roaming/microsoft/windows/start menu/programs",
     "appdata/roaming/microsoft/windows/start menu/programs/startup",
     "appdata/roaming/npm",
-    "appdata/roaming/python/*/scripts",
-    "appdata/roaming/python/*/site-packages",
+    ".asdf/shims",
     ".bun/bin",
     ".cargo/bin",
+    ".claude/agents",
+    ".claude/commands",
+    ".composer/vendor/bin",
     ".config/autostart",
+    ".config/composer/vendor/bin",
     ".config/fish/completions",
     ".config/fish/conf.d",
     ".config/systemd/user",
     ".deno/bin",
     ".dotnet/tools",
+    ".krew/bin",
     ".local/bin",
     ".local/lib/*/site-packages",
     ".local/share/applications",
     ".local/share/bash-completion/completions",
     ".local/share/man/man1",
-    ".npm-global/bin",
-    ".nvm/versions/node/*/bin",
+    ".local/share/mise/shims",
+    ".pyenv/pyenv-win/shims",
     ".pyenv/shims",
     ".rbenv/shims",
+    ".volta/bin",
+    ".volta/tools/user/bins",
+    ".volta/tools/user/packages",
     ".yarn/bin",
+    "appdata/local/mise/shims",
     "go/bin",
     "library/launchagents",
     "scoop/shims",
+];
+/// Folders in the home folder that each hold one Node, Python or Ruby, or the like. npm, pip and gem put
+/// packages and their commands into the one that is in use.
+const HOME_PREFIXES: &[&str] = &[
+    "anaconda3",
+    "anaconda3/envs/*",
+    "appdata/local/anaconda3",
+    "appdata/local/fnm/node-versions/*/installation",
+    "appdata/local/miniconda3",
+    "appdata/local/miniforge3",
+    "appdata/local/mise/installs/*/*",
+    "appdata/local/nvm/*",
+    "appdata/local/packages/*/localcache/local-packages/*",
+    "appdata/local/pnpm",
+    "appdata/local/programs/python/*",
+    "appdata/local/python/*",
+    "appdata/roaming/fnm/node-versions/*/installation",
+    "appdata/roaming/nvm/*",
+    "appdata/roaming/python/*",
+    ".asdf/installs/*/*",
+    ".fnm/node-versions/*/installation",
+    ".gem/ruby/*",
+    ".local/share/fnm/node-versions/*/installation",
+    ".local/share/gem/ruby/*",
+    ".local/share/mise/installs/*/*",
+    ".local/share/pnpm",
+    ".npm-global",
+    ".npm-packages",
+    ".nvm/versions/node/*",
+    ".pyenv/pyenv-win/versions/*",
+    ".pyenv/versions/*",
+    ".rbenv/versions/*",
+    ".rvm/gems/*",
+    "library/application support/fnm/node-versions/*/installation",
+    "library/pnpm",
+    "library/python/*",
+    "miniconda3",
+    "miniconda3/envs/*",
+    "miniforge3",
+    "miniforge3/envs/*",
+];
+/// The same two lists for the inside of such a folder.
+const PREFIX_SHELVES: &[&str] = &[
+    "gems",
+    "global/*/.pnpm",
+    "global/*/node_modules",
+    "global/*/node_modules/.pnpm",
+    "lib/node_modules",
+    "lib/ruby/gems/*/gems",
+    "node_modules",
+];
+const PREFIX_LAUNCHERS: &[&str] = &[
+    "bin",
+    "conda-meta",
+    "lib/*/site-packages",
+    "lib/*/*/site-packages",
+    "lib/ruby/gems/*/specifications",
+    "lib/site-packages",
+    "pkgs",
+    "scripts",
+    "site-packages",
+    "specifications",
 ];
 /// Folders so busy that only something named after the tool counts.
 const HOME_BUSY: &[&str] = &[
@@ -131,27 +220,6 @@ const LAUNCHERS: &[&str] = &[
     "systemd/system",
     "yum.repos.d",
 ];
-/// The folders of the lists above that are inside the own folder of one tool.
-const OF_ONE_TOOL: &[&str] = &[
-    ".bun",
-    ".cargo",
-    ".deno",
-    ".dotnet",
-    ".local/share/pipx",
-    ".local/share/uv",
-    ".npm-global",
-    ".nvm",
-    ".pyenv",
-    ".rbenv",
-    ".yarn",
-    "appdata/local/programs/python",
-    "appdata/roaming/npm",
-    "appdata/roaming/uv",
-    "chocolatey",
-    "go",
-    "pipx",
-    "scoop",
-];
 /// Folders that many programs write to all the time, wherever they are.
 const NOISY: &[&str] = &[
     "cache",
@@ -172,6 +240,8 @@ const NOISY_PLACES: &[&str] = &[
     "appdata/local/microsoft",
     "appdata/local/packages",
 ];
+
+const BROWSERS: &[&str] = &["google/chrome", "microsoft/edge", "mozilla/firefox"];
 
 /// Where a path is inside its watched place.
 struct Spot {
@@ -214,6 +284,29 @@ impl Spot {
         }
     }
 
+    /// Whether the first `length` parts lead to a folder where each program makes one of its own.
+    fn is_shelf(&self, length: usize) -> bool {
+        self.is_in(&[self.lists().0], length) || self.is_in_prefix(PREFIX_SHELVES, length)
+    }
+
+    fn is_launcher(&self, length: usize) -> bool {
+        self.is_in(&[self.lists().1], length) || self.is_in_prefix(PREFIX_LAUNCHERS, length)
+    }
+
+    fn is_busy(&self, length: usize) -> bool {
+        self.home && self.is_in(&[HOME_BUSY], length)
+    }
+
+    fn is_in_prefix(&self, list: &[&str], length: usize) -> bool {
+        self.home
+            && (1..=length).any(|at| {
+                self.is_in(&[HOME_PREFIXES], at)
+                    && list
+                        .iter()
+                        .any(|below| fits(below, &self.parts[at..length]))
+            })
+    }
+
     /// Whether this is a place for programs. The rest of the home folder is the user's.
     fn is_for_programs(&self) -> bool {
         let first = self.parts.first().map_or("", |p| p.as_str());
@@ -226,46 +319,13 @@ fn fits(pattern: &str, parts: &[String]) -> bool {
     wanted.clone().count() == parts.len() && wanted.zip(parts).all(|(w, p)| w == "*" || w == p)
 }
 
-fn of_one_tool(path: &str) -> bool {
-    let mut own = OF_ONE_TOOL.iter();
-    own.any(|own| Path::new(path).starts_with(own))
-}
-
-/// Whether this is in the own folder of one tool, such as `.pyenv/versions`.
-#[cfg(test)]
-pub fn is_in_a_tools_folder(path: &Path, places: &Places) -> bool {
-    Spot::of(path, places).is_some_and(|spot| spot.home && of_one_tool(&spot.parts.join("/")))
-}
-
 /// A folder such as `.config`, which holds the folders of many programs. That an install created
 /// it says nothing about what else is in there.
 pub fn is_shared(path: &Path, places: &Places) -> bool {
     Spot::of(path, places).is_some_and(|spot| {
-        let (shelves, launchers) = spot.lists();
-        let busy = if spot.home { HOME_BUSY } else { &[] };
-        spot.is_in(&[shelves, launchers, busy], spot.parts.len())
+        let all = spot.parts.len();
+        spot.is_shelf(all) || spot.is_launcher(all) || spot.is_busy(all)
     })
-}
-
-/// The same, or a folder above one of those, such as `.config/fish`. An install that puts something
-/// into `.config/fish/conf.d` may be the first to make it, but it is never that tool's own.
-pub fn is_or_holds_shared(path: &Path, places: &Places) -> bool {
-    if is_shared(path, places) {
-        return true;
-    }
-    let Some(spot) = Spot::of(path, places) else {
-        return false;
-    };
-    let (shelves, launchers) = spot.lists();
-    let shared = shelves.iter().chain(launchers);
-    shared
-        .filter(|pattern| !of_one_tool(pattern))
-        .any(|pattern| {
-            let folders: Vec<&str> = pattern.split('/').collect();
-            let above = folders.get(..spot.parts.len()).unwrap_or_default();
-            // `lib/*` could be any folder.
-            above.last().is_some_and(|last| *last != "*") && fits(&above.join("/"), &spot.parts)
-        })
 }
 
 /// Whether a new or changed path is the install's work.
@@ -280,15 +340,19 @@ pub fn belongs(path: &Path, is_folder: bool, own: &Own, places: &Places) -> bool
         return false;
     };
     let is_tool = |at: usize| own.names.iter().any(|name| is_named(&spot.names[at], name));
-    let (shelves, launchers) = spot.lists();
-    let busy = if spot.home { HOME_BUSY } else { &[] };
+    // Your own things are there too, so a name in a folder of yours says nothing about what is in it.
+    let is_yours = spot.home && !spot.is_for_programs();
 
     // In a folder of the tool's own, such as `.nvm`. Your `docker-notes` folder is not one.
     let in_its_folder = (0..=last).any(|at| {
         let yours = at == 0 && spot.home && !spot.names[0].starts_with('.');
-        !yours && spot.is_in(&[shelves, launchers, busy], at) && is_tool(at)
+        !yours && (spot.is_shelf(at) || spot.is_launcher(at) || spot.is_busy(at)) && is_tool(at)
     });
-    if in_its_folder || spot.is_in(&[launchers], last) {
+    if in_its_folder || spot.is_launcher(last) {
+        return true;
+    }
+    // On Windows, npm puts commands right next to `node.exe`.
+    if !is_folder && spot.is_in_prefix(&[""], last) {
         return true;
     }
     let parents = &spot.parts[..last];
@@ -298,14 +362,39 @@ pub fn belongs(path: &Path, is_folder: bool, own: &Own, places: &Places) -> bool
     {
         return false;
     }
-    if is_folder && spot.is_in(&[shelves], last) {
-        return true;
+    if is_folder && spot.is_shelf(last) {
+        // A new folder right in your home folder may be your own work.
+        return last > 0 || !is_yours || is_the_folder_of(&spot.names[0], own);
     }
     // A command named after the tool, in the `bin` folder of another program.
     let in_bin = parents
         .last()
         .is_some_and(|p| ["bin", "sbin", "scripts", "shims"].contains(&p.as_str()));
     in_bin && is_tool(last) && (spot.is_for_programs() || folder == "bin")
+}
+
+/// `miniconda3` is for `miniconda`, but your `docker-notes` isn't for `docker`.
+fn is_the_folder_of(name: &str, own: &Own) -> bool {
+    let bare = |text: &str| {
+        let text = plain(text);
+        text.trim_end_matches(|c: char| c.is_ascii_digit())
+            .to_string()
+    };
+    let mut names = own.names.iter().map(|tool| bare(tool));
+    names.any(|tool| !tool.is_empty() && tool == bare(name))
+}
+
+/// Whether a new folder could be from an install, and not only something that a program writes while it
+/// is used.
+pub fn could_be_a_program(path: &Path, places: &Places) -> bool {
+    let Some(spot) = Spot::of(path, places) else {
+        return false;
+    };
+    let place = spot.parts.join("/");
+    spot.is_for_programs()
+        && !spot.parts.iter().any(|part| is_noisy(part))
+        && !NOISY_PLACES.iter().any(|noisy| place.contains(noisy))
+        && !(1..=spot.parts.len()).any(|at| spot.is_busy(at))
 }
 
 /// New folders such as `Mozilla` with only Firefox in them. A browser makes those by itself.
@@ -339,7 +428,7 @@ pub struct Clues<'a> {
     names: Vec<String>,
     /// Folders that belong to the tool alone.
     folders: Vec<PathBuf>,
-    added: &'a [AddedTree],
+    added: Vec<&'a AddedTree>,
     places: &'a Places,
 }
 
@@ -347,14 +436,15 @@ impl<'a> Clues<'a> {
     /// `added` are the new files, and `items` the new system items.
     pub fn new(
         own: &Own,
-        added: &'a [AddedTree],
+        added: impl IntoIterator<Item = &'a AddedTree>,
         items: &[SystemItem],
         places: &'a Places,
     ) -> Clues<'a> {
+        let added: Vec<&AddedTree> = added.into_iter().collect();
         let mut folders = own.folders.clone();
-        folders.extend(own_folders(added, places));
+        folders.extend(own_folders(added.iter().copied(), places));
         let mut clues = Clues {
-            names: names_of(own, added, places),
+            names: names_of(own, &added, places),
             folders,
             added,
             places,
@@ -431,12 +521,8 @@ impl<'a> Clues<'a> {
 
     /// Whether one of these paths is in a folder that the install added.
     fn leads_into_a_folder(&self, paths: &str) -> bool {
-        paths.split(';').any(|path| {
-            let path = expand(path);
-            let path = Path::new(path.trim().trim_matches('"'));
-            let mut folders = self.folders.iter();
-            folders.any(|folder| is_inside(path, folder))
-        })
+        let mut folders = self.folders.iter();
+        folders.any(|folder| is_in_list(paths, folder))
     }
 
     /// Whether the install added a folder with exactly this name. Then the name may even be made of
@@ -467,10 +553,51 @@ impl<'a> Clues<'a> {
     }
 }
 
+/// Whether one of these paths is in this folder.
+pub fn is_in_list(paths: &str, folder: &Path) -> bool {
+    paths.split(';').any(|path| {
+        let path = expand(path);
+        is_inside(Path::new(path.trim().trim_matches('"')), folder)
+    })
+}
+
+/// Whether what the system knows about a program leads to something in this folder.
+pub fn leads_into(item: &SystemItem, folder: &Path) -> bool {
+    let runs_from_it = |command: &str| {
+        let programs = service_programs(command);
+        programs.iter().any(|program| is_inside(program, folder))
+    };
+    match item.kind {
+        ItemKind::EnvVar(_) => is_in_list(&item.value, folder),
+        ItemKind::Service | ItemKind::ScheduledTask | ItemKind::Startup => {
+            runs_from_it(&item.value)
+        }
+        ItemKind::InstalledProgram => {
+            let is_its_place = |place: &str| is_in_list(place, folder);
+            item.program_folder().is_some_and(is_its_place)
+                || item.uninstall_command().is_some_and(|c| runs_from_it(&c))
+        }
+        ItemKind::RegistryKey | ItemKind::Package => false,
+    }
+}
+
+/// Whether a folder has exactly the name of the tool. `demo-notes` could be your own.
+pub fn is_called(folder: &str, tool: &str) -> bool {
+    let tool = plain(tool);
+    !tool.is_empty() && plain(folder) == tool
+}
+
+pub fn is_noisy(name: &str) -> bool {
+    NOISY.contains(&name.to_lowercase().as_str())
+}
+
 /// New folders that belong to the tool alone.
-pub fn own_folders(added: &[AddedTree], places: &Places) -> Vec<PathBuf> {
+pub fn own_folders<'a>(
+    added: impl IntoIterator<Item = &'a AddedTree>,
+    places: &Places,
+) -> Vec<PathBuf> {
     let mut own: Vec<PathBuf> = Vec::new();
-    for (path, entry) in added.iter().flat_map(|t| &t.entries) {
+    for (path, entry) in added.into_iter().flat_map(|t| &t.entries) {
         let known = own.last().is_some_and(|folder| path.starts_with(folder));
         if entry.kind == Kind::Dir && !known && !is_shared(path, places) {
             own.push(path.clone());
@@ -480,7 +607,7 @@ pub fn own_folders(added: &[AddedTree], places: &Places) -> Vec<PathBuf> {
 }
 
 /// What the install is called: in the command, and by the folders and files it added.
-fn names_of(own: &Own, trees: &[AddedTree], places: &Places) -> Vec<String> {
+fn names_of(own: &Own, trees: &[&AddedTree], places: &Places) -> Vec<String> {
     let mut names = own.names.clone();
     let mut top: Option<&Path> = None;
     let mut add = |path: &'_ Path, is_folder: bool, inside: &[(PathBuf, Entry)]| {
@@ -733,11 +860,14 @@ fn is_named(part: &str, name: &str) -> bool {
 
 /// Splits `DockerDesktop` into `Docker` and `Desktop`.
 fn humps(word: &str) -> Vec<&str> {
+    // Names of their own, and nothing of Git.
+    const WHOLE: &[&str] = &["GitHub", "GitKraken", "GitLab"];
     let mut parts = Vec::new();
     let mut start = 0;
     let mut small = false;
     for (at, c) in word.char_indices() {
-        if small && c.is_uppercase() {
+        let is_inside = |name: &&str| word[start..].starts_with(*name) && at < start + name.len();
+        if small && c.is_uppercase() && !WHOLE.iter().any(is_inside) {
             parts.push(&word[start..at]);
             start = at;
         }
@@ -745,6 +875,52 @@ fn humps(word: &str) -> Vec<&str> {
     }
     parts.push(&word[start..]);
     parts
+}
+
+/// New folders that need more than their place to count as the install's: those right in your home
+/// folder that something new leads to, and those of a browser or a Store app that is new itself.
+pub fn folders_with_a_clue<'a>(
+    folders: impl IntoIterator<Item = &'a PathBuf>,
+    leads_into: impl Fn(&Path) -> bool,
+    programs: &[&SystemItem],
+    own: &Own,
+    places: &Places,
+) -> Vec<PathBuf> {
+    let is_of_new_store_app = |spot: &Spot| {
+        let [place @ .., folder] = &spot.names[..] else {
+            return false;
+        };
+        let is_its = |program: &&SystemItem| {
+            let family = program.id.strip_prefix(STORE);
+            family.is_some_and(|family| family.eq_ignore_ascii_case(folder))
+                && own
+                    .names
+                    .iter()
+                    .any(|name| holds(program.program_name(), name))
+        };
+        let place = place.join("/");
+        place.eq_ignore_ascii_case("appdata/local/packages") && programs.iter().any(is_its)
+    };
+    let is_new_browser = |spot: &Spot| {
+        let place = spot.parts.join("/");
+        NOISY_PLACES.iter().any(|noisy| {
+            let Some((_, browser)) = noisy.split_once('/') else {
+                return false;
+            };
+            let is_it = |program: &&SystemItem| {
+                is_named(program.program_name(), browser) || is_named(&program.id, browser)
+            };
+            BROWSERS.contains(noisy) && place.ends_with(noisy) && programs.iter().any(is_it)
+        })
+    };
+    let has_clue = |folder: &&PathBuf| {
+        let Some(spot) = Spot::of(folder, places).filter(|spot| spot.home) else {
+            return false;
+        };
+        let is_yours = spot.parts.len() == 1 && !spot.is_for_programs();
+        is_yours && leads_into(folder) || is_new_browser(&spot) || is_of_new_store_app(&spot)
+    };
+    folders.into_iter().filter(has_clue).cloned().collect()
 }
 
 #[cfg(test)]
@@ -761,6 +937,8 @@ mod tests {
             ("com.docker.docker.plist", "docker"),
             ("Python312", "python"),
             ("yarn.cmd", "yarn"),
+            ("GitHubDesktop", "github"),
+            ("GitExtensions", "git"),
         ] {
             assert!(is_named(part, name), "{part} {name}");
         }
@@ -770,8 +948,11 @@ mod tests {
             ("a", "a"),
             ("x", ""),
             ("docker", "docker-desktop"),
+            // Another program, even if its name looks like two words.
+            ("GitHubDesktop", "git"),
+            ("GitHub CLI", "git"),
         ] {
-            assert!(!is_named(part, name), "{part} {name}");
+            assert!(!is_named(part, name) && !holds(part, name), "{part} {name}");
         }
     }
 
@@ -828,6 +1009,70 @@ mod tests {
         );
     }
 
+    /// Each version of Node, Python or Ruby has packages of its own.
+    #[test]
+    fn packages_of_version_managers_are_the_installs() {
+        for node in [
+            "AppData/Roaming/fnm/node-versions/v22.1.0/installation",
+            "AppData/Local/nvm/v22.1.0",
+            "AppData/Local/mise/installs/node/22.1.0",
+        ] {
+            check(
+                &["typescript"],
+                &format!(
+                    "+ home/{node}/node_modules/typescript/
+                     + home/{node}/tsc.cmd
+                     - home/{node}/node_modules/npm/lib/new.js"
+                ),
+            );
+        }
+        for node in [
+            ".local/share/fnm/node-versions/v22.1.0/installation",
+            ".local/share/mise/installs/node/22.1.0",
+            ".asdf/installs/nodejs/22.1.0",
+            ".nvm/versions/node/v22.1.0",
+            ".npm-global",
+        ] {
+            check(
+                &["typescript"],
+                &format!(
+                    "+ home/{node}/lib/node_modules/typescript/
+                     + home/{node}/bin/tsc
+                     - home/{node}/lib/node_modules/npm/lib/new.js"
+                ),
+            );
+        }
+        check(
+            &["typescript"],
+            "+ home/AppData/Local/Volta/tools/image/packages/typescript/
+             + home/AppData/Local/Volta/bin/tsc.cmd
+             + home/.volta/tools/user/bins/tsc.json
+             + home/AppData/Local/pnpm/global/5/node_modules/typescript/
+             + home/AppData/Local/pnpm/tsc.CMD
+             - home/AppData/Local/pnpm/store/v10/files/00/x
+             + home/.config/yarn/global/node_modules/typescript/
+             + home/.bun/install/global/node_modules/typescript/",
+        );
+        check(
+            &["httpie"],
+            "+ home/.pyenv/versions/3.12.1/lib/python3.12/site-packages/httpie/
+             + home/.pyenv/versions/3.12.1/bin/http
+             + home/miniconda3/Lib/site-packages/httpie/
+             + home/miniconda3/Scripts/http.exe
+             + home/Library/Python/3.12/bin/http
+             + home/AppData/Local/Python/pythoncore-3.14-64/Scripts/http.exe
+             + home/AppData/Local/Packages/PythonSoftwareFoundation.Python.3.12_x/LocalCache/local-packages/Python312/site-packages/httpie/
+             - home/AppData/Local/Packages/Other_x/LocalCache/new
+             - home/projects/app/.venv/lib/python3.12/site-packages/httpie/",
+        );
+        check(
+            &["rails"],
+            "+ home/.rbenv/versions/3.3.0/lib/ruby/gems/3.3.0/gems/rails-7/
+             + home/.rbenv/versions/3.3.0/bin/rails
+             + home/.local/share/gem/ruby/3.3.0/gems/rack-3/",
+        );
+    }
+
     #[test]
     fn your_own_folders_are_never_the_tools() {
         check(
@@ -843,7 +1088,10 @@ mod tests {
              + home/.docker/config.json
              + home/Library/Preferences/com.docker.docker.plist
              - home/Library/Preferences/com.apple.finder.plist
-             + home/brand-new-folder/",
+             - home/brand-new-folder/
+             - home/new-notes.txt
+             + home/docker/
+             + home/.brand-new-tool/",
         );
     }
 }

@@ -6,7 +6,7 @@
 <!-- Only this page's own files can load, and nothing from anywhere else. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <title>whatgotin: see what an install changed, and take it back</title>
-<meta name="description" content="Your AI assistant says: “Just run this command.” whatgotin records the install, shows you what it changed on your computer, and can take it back. Free and open source, for Windows, macOS and Linux.">
+<meta name="description" content="Your AI assistant says: “Just run this command.” whatgotin records the install, shows you what it changed on your computer, and can take it back. In Claude Code, it does that by itself. Free and open source, for Windows, macOS and Linux.">
 <meta name="theme-color" content="#0b0a10">
 <link rel="canonical" href="https://divyansh-dubey-hq.github.io/whatgotin/">
 <meta property="og:type" content="website">
@@ -23,6 +23,7 @@
 <link rel="preload" href="fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script src="stream.js" type="module"></script>
+<script src="agent.js" type="module"></script>
 <script src="chat.js" type="module"></script>
 <script src="compare.js" type="module"></script>
 <script src="copy.js" type="module"></script>
@@ -76,6 +77,47 @@
 </header>
 
 <main>
+<section class="band" id="agent">
+<div class="inner">
+<div class="two">
+<h2>The agent installs. You get the receipt.</h2>
+<div class="switch">
+<p>Switch it on once. From then on, whatgotin records what Claude Code installs on your computer. All its other commands go by without notice.</p>
+<p class="command"><strong>whatgotin auto on</strong></p>
+<p>Codex and Antigravity are next. Until then, <strong>whatgotin run</strong> works with any agent.</p>
+</div>
+</div>
+<div class="scene" id="scene">
+<canvas id="agent-dots" role="img" aria-label="An agent, drawn as a ball of dots, sends out commands. Most of them pass whatgotin without notice. When one is an install, whatgotin looks at the files before and after it, and a receipt comes out."></canvas>
+<div class="out on" id="agent-out">
+<div class="paper" id="agent-paper">
+<div class="head">
+<p class="shop">whatgotin</p>
+<p id="agent-for">Receipt for uv, on Windows</p>
+</div>
+<div class="rows" id="agent-rows">
+<p><span>~\.local\bin\uv.exe</span></p>
+<p><span>~\.local\bin\uvx.exe</span></p>
+<p><span>~\.local\bin\uvw.exe</span></p>
+<p><span>AppData\Local\uv</span></p>
+<p><span>PATH: ~\.local\bin</span></p>
+</div>
+<div class="end"><p>To reverse all of this:</p><p><strong>whatgotin remove <span id="agent-tool">uv</span></strong></p></div>
+</div>
+</div>
+</div>
+<div class="jobs" id="jobs" hidden>
+<p id="jobs-name">Give it something to do:</p>
+<div role="group" aria-labelledby="jobs-name">
+<button type="button" aria-pressed="false">Install uv</button>
+<button type="button" aria-pressed="false">Run the tests</button>
+<button type="button" aria-pressed="false">Run setup.ps1</button>
+</div>
+<p class="result" id="agent-said"></p>
+</div>
+</div>
+</section>
+
 <section class="band" id="why">
 <div class="inner two">
 <div>
@@ -104,7 +146,7 @@
 <canvas class="compare" id="compare" role="img" aria-label="The same folders twice, before and after installing Bun. A light moves over them and marks what is different: a new folder called .bun, and three new lines in .bashrc."></canvas>
 <div class="sides" aria-hidden="true"><span>Before the install</span><span>After the install</span></div>
 <ol class="steps">
-<li><h3>Record it</h3><p>Put it in front of the install command.</p><p class="command"><strong>whatgotin run</strong> "curl <span>-fsSL</span> https://bun.com/install <span>| bash"</span></p></li>
+<li><h3>Record it</h3><p>Put it in front of the install command. For what Claude Code installs, you don’t have to: it’s recorded by itself after <strong>whatgotin auto on</strong>.</p><p class="command"><strong>whatgotin run</strong> "curl <span>-fsSL</span> https://bun.com/install <span>| bash"</span></p></li>
 <li><h3>Read it</h3><p>Every file, and every line that was added to your settings.</p><p class="command"><strong>whatgotin show</strong> bun <span>--full</span></p></li>
 <li><h3>Reverse it</h3><p>You see the list first, and nothing happens until you say yes. Files go to your trash, and your own work stays.</p><p class="command"><strong>whatgotin remove</strong> bun</p></li>
 </ol>
@@ -117,8 +159,9 @@
 <ul>
 <li><strong>It isn’t a virus scanner.</strong> It runs the command and then shows you what happened. An installer that wants to hide something from it can.</li>
 <li><strong>It can’t bring back everything.</strong> What an install overwrote or deleted is gone, except for shell profiles and a few other small settings files. Some programs have their own uninstaller, and that may delete files for good. You see its command first.</li>
-<li><strong>It doesn’t see everything.</strong> It compares your home folder and the usual places for programs and settings. What a tool puts elsewhere, or creates later while you use it, isn’t on the receipt.</li>
-<li><strong>It has to be there first.</strong> Without a receipt, it only knows a few well-known tools, such as Node, Go and Bun. On macOS that’s only Bun and Deno so far.</li>
+<li><strong>It doesn’t see everything.</strong> It compares your home folder, the usual places for programs and settings, and your other built-in drives. What a tool creates later, while you use it, isn’t on the receipt.</li>
+<li><strong>It can miss an agent’s install.</strong> It reads the command, and the script behind it. If a script only puts its commands together while it runs, there’s nothing to read. Use <strong>whatgotin run</strong> for those.</li>
+<li><strong>It has to be there first.</strong> It only knows the installs that it has recorded, so it can’t take back a tool that you had before.</li>
 </ul>
 </div>
 </section>
@@ -143,6 +186,7 @@
 <div class="two">
 <div>
 <p>Yes, that’s exactly the kind of command this page is about. So read it before you run it: <a href="https://github.com/divyansh-dubey-hq/whatgotin/blob/main/install.ps1">install.ps1</a> and <a href="https://github.com/divyansh-dubey-hq/whatgotin/blob/main/install.sh">install.sh</a> are short. They download the newest release, compare its checksum, and start the setup. It shows you what it will change, and asks first.</p>
+<p>Do you use Claude Code? Then type <strong>whatgotin auto on</strong> after the setup, and its installs get their receipts by themselves.</p>
 <p>whatgotin itself never goes online. To take it away again: <strong>whatgotin remove whatgotin</strong></p>
 <p><a class="button" href="https://github.com/divyansh-dubey-hq/whatgotin">Star it on GitHub</a></p>
 </div>

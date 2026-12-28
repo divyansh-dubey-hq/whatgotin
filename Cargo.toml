@@ -1,6 +1,6 @@
 [package]
 name = "whatgotin"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "See what an install did to your computer, then undo it"
@@ -58,4 +58,3 @@ winreg = "0.56"
 [dev-dependencies]
 assert_cmd = "2.2"
 tempfile = "3"
-toml = "1.2.3"

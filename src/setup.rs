@@ -381,6 +381,7 @@ impl Record<'_> {
         let mut receipt = earlier.unwrap_or_else(|| Receipt {
             format: FORMAT,
             name: APP.into(),
+            by: None,
             commands: Vec::new(),
             started_ms: now_ms(),
             finished_ms: 0,
