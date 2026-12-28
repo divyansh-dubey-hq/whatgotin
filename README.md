@@ -13,7 +13,7 @@ whatgotin remove bun
 ```
 
 With Claude Code, it can do that [by itself](#automatic-receipts-in-claude-code): when the agent runs an install
-command, you get a receipt, and you don't have to think of it.
+command, you get a receipt, and you don't have to think of it. Codex and Antigravity are planned next.
 
 It works on Windows, macOS and Linux, and just as well for commands from a tutorial or a colleague. It has to
 be there first: it can only reverse installs that it has recorded.
