@@ -5,6 +5,7 @@ pub mod ourselves;
 pub mod plan;
 pub mod trash;
 
+use crate::auto;
 use crate::changes::{Changes, Snapshot, hash, look_into_keys, take};
 use crate::held;
 use crate::library::{self, Tool};
@@ -155,6 +156,9 @@ pub fn remove_with(
     }
     if ourselves::is_in(&first.steps, places) {
         print(&report::receipts_left(others.len()))?;
+        if auto::is_on(places, is_admin) {
+            print("This also turns off the automatic receipts in Claude Code.\n")?;
+        }
     }
     if uninstallers.is_empty() {
         check_admin(&first, places, system, name, "Nothing was removed")?;
@@ -217,6 +221,11 @@ pub fn remove_with(
     };
     let steps = &last.steps;
     let is_ours = ourselves::is_in(steps, places);
+    // First, because without the program every command of an agent would end with a message.
+    if is_ours && let Err(error) = auto::turn_off(places, is_admin) {
+        let why = report::error(&error);
+        eprintln!("{APP}: the hooks for Claude Code are still in its settings: {why}");
+    }
     let aside = match ourselves::running_in(steps) {
         Some(program) if cfg!(windows) => ourselves::step_aside(&program, places, store, is_admin)
             .inspect_err(|error| {

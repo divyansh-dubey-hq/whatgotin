@@ -10,6 +10,7 @@ fn save(dir: &Path, name: &str) {
     let receipt = Receipt {
         format: FORMAT,
         name: name.into(),
+        by: None,
         commands: vec!["install it".into()],
         started_ms: 1,
         finished_ms: 2,

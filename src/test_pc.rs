@@ -57,6 +57,7 @@ impl Pc {
         Receipt {
             format: FORMAT,
             name: name.into(),
+            by: None,
             commands: vec!["install".into()],
             started_ms: 0,
             finished_ms: 1,

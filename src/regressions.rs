@@ -157,6 +157,7 @@ fn a_second_run_keeps_protecting_my_edit() {
     let r = Receipt {
         format: 1,
         name: "demo".into(),
+        by: None,
         commands: vec![],
         started_ms: 0,
         finished_ms: 1,
@@ -185,6 +186,7 @@ fn what_could_not_be_read_before_is_not_new() {
     let r = Receipt {
         format: 1,
         name: "demo".into(),
+        by: None,
         commands: vec![],
         started_ms: 0,
         finished_ms: 1,
@@ -335,6 +337,7 @@ fn one_step_per_path_entry_after_two_runs() {
     let r = Receipt {
         format: 1,
         name: "demo".into(),
+        by: None,
         commands: vec![],
         started_ms: 0,
         finished_ms: 1,
@@ -364,6 +367,7 @@ fn a_second_run_does_not_claim_shared_folders() {
     let r = Receipt {
         format: 1,
         name: "demo".into(),
+        by: None,
         commands: vec![],
         started_ms: 0,
         finished_ms: 1,

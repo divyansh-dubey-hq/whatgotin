@@ -368,7 +368,7 @@ fn says_that_other_receipts_would_be_useless() {
 fn without_a_command_there_is_help_and_no_setup() {
     let pc = computer();
     let said = answer(&pc, &downloaded(), &[], "y\n");
-    assert_eq!(said.code, 2);
+    assert_eq!(said.code, 1);
     assert!(said.err.contains("Usage: "), "{}", said.err);
     assert!(said.err.contains("setup"), "{}", said.err);
     assert!(!installed(&pc).exists());

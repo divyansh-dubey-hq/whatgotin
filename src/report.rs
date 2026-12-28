@@ -375,6 +375,9 @@ fn edit_line(edit: &SettingsEdit, home: &Path) -> String {
 pub fn full(r: &Receipt, home: &Path) -> String {
     let c = &r.changes;
     let mut text = format!("{}\n", clean(&r.name));
+    if let Some(by) = &r.by {
+        text += &format!("Installed by {}\n", clean(by));
+    }
     let mut section = |title: &str, lines: Vec<String>| {
         if !lines.is_empty() {
             text += &format!("\n{title}\n");
@@ -986,12 +989,16 @@ pub fn list(receipts: &[Receipt], now_ms: i64) -> String {
     let mut text = String::new();
     for r in receipts {
         let when = ago(r.started_ms, now_ms);
-        let note = if r.complete { "" } else { "  (incomplete)" };
-        text += &format!(
-            "  {:<width$}  {when:<14}  {}{note}\n",
-            clean(&r.name),
-            size(total_bytes(r))
-        );
+        let (size, name) = (size(total_bytes(r)), clean(&r.name));
+        let mut line = format!("  {name:<width$}  {when:<14}  {size:<8}");
+        if let Some(by) = &r.by {
+            line += &format!("  by {}", clean(by));
+        }
+        if !r.complete {
+            line += "  (incomplete)";
+        }
+        text += line.trim_end();
+        text.push('\n');
     }
     text
 }
@@ -1168,6 +1175,7 @@ mod tests {
         Receipt {
             format: FORMAT,
             name: name.into(),
+            by: None,
             commands: vec!["install nvm".into()],
             started_ms: 0,
             finished_ms: 1,
@@ -1723,6 +1731,23 @@ mod tests {
             assert_eq!(ago(0, hours * HOUR), text);
         }
         assert_eq!(ago(5 * HOUR, 0), "just now");
+    }
+
+    #[test]
+    fn list_says_what_an_agent_installed() {
+        let by_agent = Receipt {
+            by: Some("Claude Code".into()),
+            complete: false,
+            ..nvm_receipt()
+        };
+        let text = list(&[nvm_receipt(), by_agent], 0);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(!lines[0].contains("by"), "{text}");
+        assert!(
+            lines[1].ends_with("  by Claude Code  (incomplete)"),
+            "{text}"
+        );
+        assert!(!lines[0].ends_with(' '), "{text}");
     }
 
     #[test]

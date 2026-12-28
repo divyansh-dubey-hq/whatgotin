@@ -246,6 +246,7 @@ impl Tool {
         Receipt {
             format: FORMAT,
             name: self.name.clone(),
+            by: None,
             commands: Vec::new(),
             started_ms: now.taken_ms,
             finished_ms: now.taken_ms,

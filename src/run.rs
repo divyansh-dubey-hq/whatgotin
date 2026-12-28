@@ -1,6 +1,9 @@
 //! Records an install: look at the computer, run the installer, look again.
-use crate::changes::{Changes, Own, Snapshot, compare, now_ms, take};
+use crate::changes::{Changes, Own, Snapshot, compare, now_ms, take, take_within};
 use crate::changes::{look_at_new_tasks, look_into_keys, look_into_new_keys};
+use crate::installs::Reach;
+use crate::open;
+use crate::pending::{Open, Pending, Started};
 use crate::places::{APP, Places};
 use crate::receipt::{FORMAT, Receipt, Store, check_name};
 use crate::secrets::{HIDDEN, hide, hide_args};
@@ -9,7 +12,6 @@ use crate::typed;
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, File, TryLockError};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{IsTerminal, stderr, stdin, stdout};
 use std::path::{Path, PathBuf};
@@ -42,7 +44,7 @@ impl CommandLine {
         }
     }
 
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         match self {
             CommandLine::Shell(line) => line.clone(),
             CommandLine::Direct(args) => {
@@ -69,18 +71,6 @@ pub struct Options {
     pub json: bool,
 }
 
-/// What has to survive a crash, next to the first snapshot.
-#[derive(Serialize, Deserialize)]
-struct Started {
-    /// Tells this recording from any other, also later in its receipt. An unfinished record from
-    /// before this existed gets a new number each time, so it is never taken for a saved one.
-    #[serde(default = "random_number")]
-    recording: u64,
-    command: CommandLine,
-    options: Options,
-    started_ms: i64,
-}
-
 pub fn random_number() -> u64 {
     // The standard library has no other way to ask for one.
     RandomState::new().build_hasher().finish()
@@ -101,6 +91,12 @@ pub fn record(
     }
     let pending = Pending::lock(store)?;
     pending.discard_if_saved(store)?;
+    if let Some(by) = pending.recorded_for() {
+        bail!(
+            "{by} is being recorded right now, so nothing was started. When that is done, run this \
+             again. If it is done already, save its receipt with: {APP} finish"
+        );
+    }
     if pending.exists() {
         bail!(
             "an earlier install wasn't finished being recorded. Finish it with: {APP} finish\n\
@@ -121,6 +117,7 @@ pub fn record(
         command: cmd.hidden(),
         options: opts,
         started_ms: now_ms(),
+        open: None,
     };
     pending.save(&started, &before)?;
 
@@ -160,6 +157,10 @@ pub fn finish(places: &Places, system: &dyn System, store: &Store) -> anyhow::Re
         return Ok(receipt);
     }
     let (started, before) = pending.load()?;
+    if started.open.is_some() {
+        let missing = "nothing changed, so there is no receipt";
+        return open::close(&pending, started, before, places, system, store)?.context(missing);
+    }
     let age = crate::report::ago(started.started_ms, now_ms());
     eprintln!(
         "{APP}: this install started {age}. Anything else installed since then will be included."
@@ -175,18 +176,36 @@ pub fn discard(store: &Store) -> anyhow::Result<()> {
     pending.discard()
 }
 
-/// Whether a recording was cut off and is waiting for `finish`.
-pub fn is_unfinished(store: &Store) -> bool {
-    store.dir.join("pending").exists()
-        && Pending::lock(store).is_ok_and(|pending| {
-            // If this fails the record is still there, and `finish` will say what is wrong.
-            let _ = pending.discard_if_saved(store);
-            pending.exists()
-        })
+/// What there is to say about a recording that isn't over.
+pub fn unfinished(store: &Store) -> Option<String> {
+    if !store.dir.join("pending").exists() {
+        return None;
+    }
+    // If someone is busy with it, all is well.
+    let pending = Pending::lock(store).ok()?;
+    // If this fails the record is still there, and `finish` will say what is wrong.
+    let _ = pending.discard_if_saved(store);
+    if !pending.exists() {
+        return None;
+    }
+    Some(
+        match pending.started().ok().and_then(|started| started.open) {
+            None => {
+                format!("an install wasn't finished being recorded. Finish it with: {APP} finish")
+            }
+            Some(Open { by: None, .. }) => {
+                format!("everything is being recorded. When you are done: {APP} stop")
+            }
+            Some(Open { by: Some(by), .. }) => format!(
+                "an install by {by} is being recorded. If it is done already, save its receipt with: \
+             {APP} finish"
+            ),
+        },
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn conclude(
+pub fn conclude(
     pending: &Pending,
     started: Started,
     before: Snapshot,
@@ -197,16 +216,48 @@ fn conclude(
     store: &Store,
 ) -> anyhow::Result<Receipt> {
     eprintln!("{APP}: looking at what changed...");
-    let mut after = take(places, system)?;
-    look_at_new_tasks(&before, &mut after, system);
-    look_into_new_keys(&before, &mut after, system);
+    let after = look_again(&before, places, system, Reach::Everything)?;
+    let receipt = save_receipt(
+        pending, started, before, after, exit_code, complete, places, store,
+    )?;
+    receipt.context("there is no receipt")
+}
+
+/// The look after an install.
+pub fn look_again(
+    before: &Snapshot,
+    places: &Places,
+    system: &dyn System,
+    reach: Reach,
+) -> anyhow::Result<Snapshot> {
+    let mut after = take_within(reach, places, system)?;
+    look_at_new_tasks(before, &mut after, system);
+    look_into_new_keys(before, &mut after, system);
+    Ok(after)
+}
+
+/// Compares the two looks and saves the receipt. Nobody waits for one from a recording that others
+/// begin and end, so that has none if nothing changed.
+#[allow(clippy::too_many_arguments)]
+pub fn save_receipt(
+    pending: &Pending,
+    started: Started,
+    before: Snapshot,
+    after: Snapshot,
+    exit_code: Option<i32>,
+    complete: bool,
+    places: &Places,
+    store: &Store,
+) -> anyhow::Result<Option<Receipt>> {
+    let (commands, about) = (started.commands(), started.about());
     let earlier = match &started.options.add_to {
         Some(name) => Some(store.load(name)?),
         None => None,
     };
     let own = Own {
-        names: tool_names(&started.command)
-            .into_iter()
+        names: about
+            .iter()
+            .flat_map(|command| names_in(command))
             .chain(started.options.name.clone())
             .chain(earlier.as_ref().map(|r| r.name.clone()))
             .filter(|name| !COMMON.contains(&name.to_lowercase().as_str()))
@@ -217,6 +268,10 @@ fn conclude(
             .unwrap_or_default(),
     };
     let changes = compare(&before, &after, &own, places);
+    if started.open.is_some() && changes.is_nothing() {
+        pending.discard()?;
+        return Ok(None);
+    }
 
     // Only files that this receipt hasn't seen before still have their original text.
     let known = |path: &PathBuf| {
@@ -230,7 +285,6 @@ fn conclude(
         .filter_map(|edit| Some((edit.path.clone(), before.settings.get(&edit.path)?.clone())))
         .collect();
 
-    let command = started.command.text();
     let receipt = if let Some(mut receipt) = earlier {
         let mut first = BTreeMap::new();
         for edit in &receipt.changes.settings {
@@ -245,7 +299,7 @@ fn conclude(
             }
         }
         receipt.changes.merge(changes, &first, &before, &after);
-        receipt.commands.push(command);
+        receipt.commands.extend(commands);
         receipt.finished_ms = after.taken_ms;
         receipt.exit_code = exit_code;
         receipt.complete &= complete;
@@ -256,12 +310,13 @@ fn conclude(
     } else {
         let name = match started.options.name {
             Some(name) => name,
-            None => ask_name(&suggest_name(&changes, &started.command))?,
+            None => ask_name(&suggest_name(&changes, &about))?,
         };
         Receipt {
             format: FORMAT,
             name: store.free_name(&name),
-            commands: vec![command],
+            by: started.open.and_then(|open| open.by),
+            commands,
             started_ms: started.started_ms,
             finished_ms: after.taken_ms,
             exit_code,
@@ -272,93 +327,7 @@ fn conclude(
     };
     store.save(&receipt, &originals)?;
     pending.discard()?;
-    Ok(receipt)
-}
-
-/// The first snapshot, kept on disk until the receipt is saved. One recording at a time.
-struct Pending<'a> {
-    store: &'a Store,
-    dir: PathBuf,
-    _lock: File,
-}
-
-impl Pending<'_> {
-    fn lock(store: &Store) -> anyhow::Result<Pending<'_>> {
-        let lock = store.hold()?.open_or_create("recording.lock")?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => bail!("another install is still being recorded"),
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-        }
-        Ok(Pending {
-            store,
-            dir: store.dir.join("pending"),
-            _lock: lock,
-        })
-    }
-
-    fn exists(&self) -> bool {
-        self.dir.join("before").exists()
-    }
-
-    fn save(&self, started: &Started, before: &Snapshot) -> anyhow::Result<()> {
-        let folder = self.store.hold()?.folder("pending")?;
-        folder.write_whole("started.json", &serde_json::to_vec(started)?)?;
-        folder.write_whole("before", &postcard::to_stdvec(before)?)
-    }
-
-    fn load(&self) -> anyhow::Result<(Started, Snapshot)> {
-        if !self.exists() {
-            bail!("there is no unfinished install");
-        }
-        let read = || -> anyhow::Result<_> {
-            let started = self.started()?;
-            let before = postcard::from_bytes(&fs::read(self.dir.join("before"))?)?;
-            Ok((started, before))
-        };
-        read().with_context(|| {
-            format!("the unfinished record is damaged. Throw it away with: {APP} finish --discard")
-        })
-    }
-
-    fn started(&self) -> anyhow::Result<Started> {
-        let text = fs::read(self.dir.join("started.json"))?;
-        Ok(serde_json::from_slice(&text)?)
-    }
-
-    /// If we were stopped after saving the receipt, all that is left to do is to throw this away.
-    /// Saving it again would count the same changes twice, and a removal would then also take out
-    /// your own line or PATH entry that looks the same. Returns that receipt.
-    fn discard_if_saved(&self, store: &Store) -> anyhow::Result<Option<Receipt>> {
-        if !self.exists() {
-            return Ok(None);
-        }
-        // What can't be read proves nothing, so then this still has to be finished.
-        let Ok(started) = self.started() else {
-            return Ok(None);
-        };
-        let names = store.names()?;
-        let mut receipts = names.iter().filter_map(|name| store.load(name).ok());
-        let saved = receipts.find(|r| r.recordings.contains(&started.recording));
-        if saved.is_some() {
-            self.discard()?;
-        }
-        Ok(saved)
-    }
-
-    fn discard(&self) -> anyhow::Result<()> {
-        let data = self.store.hold()?;
-        let folder = data.folder("pending")?;
-        for name in ["before", "started.json"] {
-            if folder.has(name) {
-                folder.remove_file(name)?;
-            }
-        }
-        drop(folder);
-        // Fails if something else is in there, which is fine.
-        let _ = data.remove_folder("pending");
-        Ok(())
-    }
+    Ok(Some(receipt))
 }
 
 static INSTALLING: AtomicBool = AtomicBool::new(false);
@@ -604,16 +573,27 @@ pub const COMMON: &[&str] = &[
     "for",
     "all",
     "new",
+    "tool",
+    "tools",
+    "plugin",
+    "plugins",
+    "component",
+    "components",
+    "toolchain",
+    "upgrade",
+    "update",
+    "reinstall",
+    "import",
+    "pull",
+    "run",
+    "link",
+    "lts",
     "node_modules",
     "modules",
     "extensions",
     "default",
     "system",
 ];
-
-fn tool_names(cmd: &CommandLine) -> Vec<String> {
-    names_in(&cmd.text())
-}
 
 /// All that a receipt knows of the install's names.
 pub fn known_names(receipt: &Receipt) -> Vec<String> {
@@ -671,16 +651,25 @@ fn useful_part(word: &str) -> String {
     word.to_string()
 }
 
-pub fn suggest_name(changes: &Changes, cmd: &CommandLine) -> String {
+pub fn suggest_name(changes: &Changes, commands: &[String]) -> String {
     let mut trees: Vec<_> = changes.added.iter().collect();
     trees.sort_by_key(|t| std::cmp::Reverse(t.bytes));
+    if commands.iter().all(|line| line.is_empty())
+        && let Some(name) = changes
+            .settings
+            .iter()
+            .find_map(|edit| edit.path.file_name())
+    {
+        // Only a settings file was edited, so that is what this is about.
+        return simple_name(&name.to_string_lossy());
+    }
     let folders: Vec<String> = trees
         .iter()
         .filter_map(|t| t.root.file_name())
         .map(|name| simple_name(&name.to_string_lossy()))
         .filter(|name| check_name(name).is_ok() && !COMMON.contains(&name.as_str()))
         .collect();
-    let words = tool_names(cmd);
+    let words: Vec<String> = commands.iter().flat_map(|line| names_in(line)).collect();
     let programs = changes
         .items_added
         .iter()
@@ -753,7 +742,7 @@ mod tests {
             (r"C:\Users\sam\Downloads\FooSetup-x64.exe /S", &["foosetup"]),
             ("sudo apt-get install -y ripgrep", &["ripgrep"]),
         ] {
-            assert_eq!(tool_names(&shell(line)), names, "{line}");
+            assert_eq!(names_in(line), names, "{line}");
         }
     }
 
@@ -764,7 +753,7 @@ mod tests {
             "irm https://aka.ms/microsoft-edge/chrome/firefox | iex",
             r"C:\Users\local\AppData\Local\Temp\setup.exe",
         ] {
-            for name in tool_names(&shell(line)) {
+            for name in names_in(line) {
                 assert!(
                     ![
                         "google",
@@ -822,7 +811,7 @@ mod tests {
             (vec![added("h/..", 1)], "./install.sh now", "install"),
             (vec![], "sh -c x", "install"),
         ] {
-            let suggested = suggest_name(&changes(trees), &shell(line));
+            let suggested = suggest_name(&changes(trees), &[line.into()]);
             assert_eq!(suggested, name, "{line}");
             assert!(check_name(&suggested).is_ok());
         }

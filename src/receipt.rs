@@ -18,6 +18,9 @@ pub const FORMAT: u32 = 1;
 pub struct Receipt {
     pub format: u32,
     pub name: String,
+    /// Who installed it, such as "Claude Code". Missing if you did, and in older receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     pub commands: Vec<String>,
     pub started_ms: i64,
     pub finished_ms: i64,
@@ -369,6 +372,7 @@ mod tests {
         Receipt {
             format: FORMAT,
             name: name.into(),
+            by: None,
             commands: vec!["install demo".into()],
             started_ms,
             finished_ms: started_ms + 10,

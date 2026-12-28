@@ -1,6 +1,7 @@
 //! Compares two snapshots and separates the install's work from everything else.
 use crate::belongs::{Clues, belongs, browser_folders, class_name, is_shared, own_folders};
 use crate::held;
+use crate::installs::Reach;
 use crate::places::{Places, is_inside, path_key};
 use crate::snapshot::{Entry, Files, Kind, list_files, modified_ms};
 use crate::ssh;
@@ -154,8 +155,17 @@ pub fn now_ms() -> i64 {
 }
 
 pub fn take(places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
+    take_within(Reach::Everything, places, system)
+}
+
+/// Lists the files only if everything is within reach.
+pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
     let taken_ms = now_ms();
-    let (mut files, state) = rayon::join(|| list_files(places), || system.read());
+    let list = || match reach {
+        Reach::Everything => list_files(places),
+        Reach::Settings | Reach::Nothing => Files::default(),
+    };
+    let (mut files, state) = rayon::join(list, || system.read());
     let admin = system.is_admin();
     let (mut settings, mut unread) = (BTreeMap::new(), BTreeMap::new());
     for path in &places.settings_files {
@@ -466,6 +476,40 @@ pub fn copies(path: &[(Scope, String)], entry: &(Scope, String)) -> usize {
 }
 
 impl Changes {
+    /// Whether nothing of this can be put down to the install.
+    pub fn is_nothing(&self) -> bool {
+        let Changes {
+            added,
+            settings,
+            changed,
+            deleted,
+            path_added,
+            path_removed,
+            path_before: _,
+            items_added,
+            items_removed,
+            items_changed,
+            items_checked: _,
+            keys_inside: _,
+            unsure: _,
+            items_unsure: _,
+            not_checked: _,
+            closed: _,
+            ssh,
+        } = self;
+        added.is_empty()
+            && settings.is_empty()
+            && [changed, deleted].iter().all(|paths| paths.is_empty())
+            && [path_added, path_removed]
+                .iter()
+                .all(|entries| entries.is_empty())
+            && [items_added, items_removed]
+                .iter()
+                .all(|items| items.is_empty())
+            && items_changed.is_empty()
+            && ssh.is_empty()
+    }
+
     /// New folders that belong to the tool alone. A later run may count on those.
     pub fn own_folders(&self, places: &Places) -> Vec<PathBuf> {
         own_folders(&self.added, places)

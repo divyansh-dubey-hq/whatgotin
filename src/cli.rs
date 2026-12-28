@@ -1,6 +1,9 @@
 //! The command line.
+use crate::auto;
 use crate::changes::now_ms;
+use crate::hook;
 use crate::library::{self, Tool};
+use crate::open;
 use crate::owns;
 use crate::places::{APP, Places};
 use crate::receipt::{Receipt, Store};
@@ -12,7 +15,7 @@ use crate::setup::{Around, set_up};
 use crate::system::this_computer;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use std::io::{IsTerminal, stdin, stdout};
+use std::io::{IsTerminal, Read, stdin, stdout};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -48,6 +51,19 @@ enum Command {
         /// The install command
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
+    },
+    /// Record everything until `stop`, if more than one command belongs together
+    Start {
+        /// Name for the receipt
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Save a receipt of everything that changed since `start`
+    Stop,
+    /// Record what an AI agent installs, without being asked. Works with Claude Code
+    Auto {
+        #[command(subcommand)]
+        what: Option<Auto>,
     },
     /// Save the receipt of an install that was cut off, for example by a restart
     Finish {
@@ -105,9 +121,32 @@ enum Command {
         #[arg(long, short)]
         yes: bool,
     },
+    /// What agents start before and after their commands
+    #[command(hide = true)]
+    Hook {
+        #[command(subcommand)]
+        agent: Agent,
+    },
     /// Time one listing of this computer. Prints counts only
     #[command(hide = true)]
     DebugList,
+}
+
+#[derive(Subcommand)]
+enum Auto {
+    /// Add hooks to the settings of Claude Code. Shows what will happen and asks first
+    On {
+        /// Don't ask
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Take the hooks out again
+    Off,
+}
+
+#[derive(Subcommand)]
+enum Agent {
+    Claude,
 }
 
 pub fn main() -> ExitCode {
@@ -118,7 +157,15 @@ pub fn main() -> ExitCode {
         true => Cli {
             command: Command::Setup { yes: false },
         },
-        false => Cli::parse(),
+        false => match Cli::try_parse() {
+            Ok(cli) => cli,
+            Err(error) => {
+                let _ = error.print();
+                // Not 2, as is usual. For an agent that starts us as a hook, that means: don't let
+                // this command run.
+                return ExitCode::from(u8::from(error.use_stderr()));
+            }
+        },
     };
     let code = run(cli).unwrap_or_else(|error| {
         eprintln!("{APP}: {}", report::error(&error));
@@ -156,12 +203,17 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         dir: places.data_dir.clone(),
     };
     let home = &places.roots[0];
-    let ours = matches!(
+    let says_it_itself = matches!(
         cli.command,
-        Command::Run { .. } | Command::Finish { .. } | Command::Setup { .. }
+        Command::Run { .. }
+            | Command::Start { .. }
+            | Command::Stop
+            | Command::Finish { .. }
+            | Command::Setup { .. }
+            | Command::Hook { .. }
     );
-    if !ours && run::is_unfinished(&store) {
-        eprintln!("{APP}: an install wasn't finished being recorded. Finish it with: {APP} finish");
+    if !says_it_itself && let Some(what) = run::unfinished(&store) {
+        eprintln!("{APP}: {what}");
     }
     match cli.command {
         Command::Run {
@@ -190,6 +242,52 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             // The full number, as Windows installers use codes above 255.
             std::process::exit(receipt.exit_code.unwrap_or(1));
+        }
+        Command::Start { name } => {
+            eprintln!("{APP}: looking at your computer...");
+            let options = Options {
+                name,
+                ..Options::default()
+            };
+            open::start(options, &places, &*this_computer(), &store)?;
+            print(&format!(
+                "Everything that changes from now on is recorded. When you are done: {APP} stop\n"
+            ))?;
+        }
+        Command::Stop => {
+            eprintln!("{APP}: looking at what changed...");
+            match open::stop(&places, &*this_computer(), &store)? {
+                Some(receipt) => print(&report::summary(&receipt, home))?,
+                None => print("Nothing changed, so there is no receipt.\n")?,
+            }
+        }
+        Command::Auto { what } => {
+            let is_admin = this_computer().is_admin();
+            match what {
+                None => print(&auto::status(&places, is_admin)?)?,
+                Some(Auto::On { yes }) => {
+                    if !auto::turn_on(yes, &places, is_admin)? {
+                        return Ok(ExitCode::FAILURE);
+                    }
+                }
+                Some(Auto::Off) => print(match auto::turn_off(&places, is_admin)? {
+                    true => "Automatic receipts are off now. The ones you have stay.\n",
+                    false => "Automatic receipts are already off.\n",
+                })?,
+            }
+        }
+        Command::Hook {
+            agent: Agent::Claude,
+        } => {
+            if stdin().is_terminal() {
+                bail!("only Claude Code starts this. To turn it on: {APP} auto on");
+            }
+            let mut text = Vec::new();
+            stdin().read_to_end(&mut text)?;
+            let text = String::from_utf8_lossy(&text);
+            if let Some(answer) = hook::claude(&text, &places, this_computer, &store) {
+                print(&format!("{answer}\n"))?;
+            }
         }
         Command::Finish { discard: true } => {
             run::discard(&store)?;
@@ -339,6 +437,7 @@ fn list(store: &Store, json: bool) -> anyhow::Result<()> {
     let row = |r: &Receipt| {
         serde_json::json!({
             "name": r.name,
+            "by": r.by,
             "commands": r.commands.iter().map(|c| hide(c)).collect::<Vec<_>>(),
             "started_ms": r.started_ms,
             "finished_ms": r.finished_ms,

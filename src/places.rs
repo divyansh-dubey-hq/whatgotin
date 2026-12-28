@@ -61,6 +61,8 @@ pub struct Places {
     pub data_dir: PathBuf,
     /// Where `setup` puts this program.
     pub program_folder: PathBuf,
+    /// Where Claude Code keeps its settings.
+    pub claude_folder: PathBuf,
 }
 
 /// Why something may not be removed.
@@ -130,6 +132,9 @@ impl Places {
             admin_keys,
             data_dir,
             program_folder,
+            claude_folder: std::env::var_os("CLAUDE_CONFIG_DIR")
+                .filter(|folder| !folder.is_empty())
+                .map_or(home.join(".claude"), PathBuf::from),
         })
     }
 
@@ -150,6 +155,7 @@ impl Places {
             admin_keys: Some(admin_keys),
             data_dir,
             program_folder: program_folder(&home, &home.join("AppData").join("Local")),
+            claude_folder: home.join(".claude"),
         }
     }
 
