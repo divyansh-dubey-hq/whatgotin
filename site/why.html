@@ -1,112 +1,15 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Only this page's own files can load, and nothing from anywhere else. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
-<title>Why we needed whatgotin: 650,000 files, and an AI that can only guess</title>
-<meta name="description" content="An AI suggested an install, and it worked. But what did it change? Find it yourself among 650,000 files, and see why an AI can only guess.">
-<meta name="theme-color" content="#0b0a10">
-<link rel="canonical" href="https://divyansh-dubey-hq.github.io/whatgotin/why.html">
-<meta property="og:type" content="article">
-<meta property="og:url" content="https://divyansh-dubey-hq.github.io/whatgotin/why.html">
-<meta property="og:title" content="650,000 files. Which ones are new?">
-<meta property="og:description" content="An AI suggested an install, and it worked. But what did it change? See why it can only guess.">
-<meta property="og:image" content="https://divyansh-dubey-hq.github.io/whatgotin/preview.png">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="The words “What got in?” above a command line that prints a receipt of everything an install changed.">
-<meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="why.css">
-<script src="dots.js" type="module"></script>
+<title>Why we needed whatgotin</title>
+<!-- This was a page of its own. Now it is a part of the first one, and old links still work. -->
+<meta http-equiv="refresh" content="0; url=./#why">
+<link rel="canonical" href="https://divyansh-dubey-hq.github.io/whatgotin/">
+<style>body { background: #0b0a10; color: #ffffff; font: 20px/1.5 system-ui, sans-serif; } a { color: inherit; }</style>
 </head>
 <body>
-
-<header class="story" id="story">
-<div class="stage" id="stage" data-step="0">
-<canvas id="map" aria-hidden="true"></canvas>
-<div class="guesses" id="guesses" aria-hidden="true"></div>
-<div class="slip" id="slip" aria-hidden="true">
-<p class="shop">whatgotin</p>
-<p>Receipt for go, on Windows</p>
-<p class="ran">winget install GoLang.Go<br>go install …/hello@latest</p>
-<div class="slots" id="slots"></div>
-<p class="row" id="program"><span>Installed programs: Go</span></p>
-<div class="end"><p id="end-first">To reverse all of this:</p><p><strong id="end-last">whatgotin remove go</strong></p></div>
-</div>
-<div class="labels" id="labels" aria-hidden="true"></div>
-<p class="flag" id="flag" role="status"></p>
-
-<nav aria-label="Main">
-<a class="name" id="name" href="./">whatgotin</a>
-<div class="links" id="links">
-<a href="why.html" aria-current="page">Why</a>
-<a href="https://github.com/divyansh-dubey-hq/whatgotin">GitHub</a>
-<a class="pill" href="./#get">Get it</a>
-</div>
-</nav>
-
-<div class="says" id="says">
-<div class="say on">
-<h1>650,000 files. <span>Which ones are new?</span></h1>
-<p>Every dot is a file or a folder on one laptop.</p>
-</div>
-<div class="say">
-<h2>An AI suggested Go. You installed it.</h2>
-<p>You built one small program with it. Now it’s in five places on this map. Can you find one? Click or tap.</p>
-</div>
-<div class="say">
-<h2>So you ask the AI. It guesses.</h2>
-<p>It knows the usual places, but it never saw your computer before. Two of these five are right, and it can’t tell you which. A wrong guess can delete something of yours.</p>
-</div>
-<div class="say">
-<h2>whatgotin saw it before.</h2>
-<p>It looked before the install, and again after. What’s different goes on a receipt, and that stays on your computer.</p>
-</div>
-<div class="say">
-<h2>And you can return it.</h2>
-<p>You see the list first, and nothing happens until you say yes. The other 650,000 stay where they are.</p>
-</div>
-<div class="next"><button type="button" id="next" hidden>Next</button></div>
-</div>
-</div>
-</header>
-
-<main>
-<section class="band answers">
-<div class="inner">
-<h2>Can’t the AI just clean it up?</h2>
-<div class="three">
-<div>
-<h3>It can try.</h3>
-<p>It knows where a tool usually goes. It doesn’t know what was already on your computer, so it can’t tell a new file from an old one of yours.</p>
-</div>
-<div>
-<h3>Somebody has to look before.</h3>
-<p>That’s all whatgotin is. It looks before and after, the same way every time, and writes down the difference. No guessing, and nothing leaves your computer.</p>
-</div>
-<div>
-<h3>So you can say yes.</h3>
-<p>Try what the AI suggests, read the receipt, and take it back if you don’t want it. In Claude Code, the receipts even write themselves. That’s the tool we were missing.</p>
-</div>
-</div>
-<div class="go">
-<a class="button" href="./#get">Get whatgotin</a>
-<a class="button quiet" href="https://github.com/divyansh-dubey-hq/whatgotin">Star it on GitHub</a>
-<a href="./#how">See how it works</a>
-</div>
-</div>
-</section>
-</main>
-
-<footer>
-<span class="name">whatgotin</span>
-<span>Open source under MIT or Apache-2.0</span>
-<a href="https://github.com/divyansh-dubey-hq/whatgotin">Code on GitHub</a>
-</footer>
+<p><a href="./#why">Why we needed whatgotin</a></p>
 </body>
 </html>
