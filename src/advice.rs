@@ -4,7 +4,7 @@ use crate::control::{Kind, Look, Runs, Sign, Start, short_name};
 use crate::places::APP;
 use crate::report::{Row, clean, clean_line, count, cut_middle, kind_name, tilde};
 use crate::secrets::hide_in_file;
-use crate::system::Signature;
+use crate::system::{Signature, time_in_words};
 use std::path::Path;
 
 /// This many signs in a summary, and then how many more there are.
@@ -17,8 +17,14 @@ const NOT_A_SCANNER: &str = "This is no virus scanner. It only knows some of the
 /// What is so, and where. The second part can be empty.
 fn parts(sign: &Sign, home: &Path) -> (String, String) {
     let name = cut_middle(&clean_line(&sign.name), 40, 20);
+    let when = sign.mark.as_deref().and_then(time_in_words);
     let place = || match sign.kind {
         Kind::Hidden => cut_middle(&clean_line(&sign.place), 70, 20),
+        Kind::Harmful | Kind::Stopped => {
+            let place = cut_middle(&tilde(Path::new(&sign.place), home), 100, 100);
+            let when = when.as_ref().map(|when| format!(", on {when}"));
+            place + &when.unwrap_or_default()
+        }
         _ => cut_middle(&tilde(Path::new(&sign.place), home), 100, 100),
     };
     match sign.kind {
@@ -27,7 +33,13 @@ fn parts(sign: &Sign, home: &Path) -> (String, String) {
             format!("Microsoft Defender found {name}, and says it has stopped it"),
             place(),
         ),
-        Kind::DefenderOff => ("Microsoft Defender was turned off".into(), String::new()),
+        Kind::DefenderOff => {
+            let when = when.as_ref().map(|when| format!("on {when}"));
+            (
+                "Microsoft Defender was turned off".into(),
+                when.unwrap_or_default(),
+            )
+        }
         Kind::LeftOut => (
             "Microsoft Defender was told not to look here".into(),
             place(),

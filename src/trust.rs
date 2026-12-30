@@ -123,8 +123,9 @@ pub fn trust(
     let lines = advice::all(&found, home).join("\n  ");
     print(&format!(
         "  {lines}\n\nThis isn't shown again until it has another place or signer or, if nobody has signed it, until the\n\
-         file changes. Only do this if you know why it is there. If anyone asked you to install it, on the\n\
-         phone or in a chat, don't.\n\n"
+         file changes. If Microsoft Defender finds it again, you see that too.\n\n\
+         Only do this if you know why it is there. If anyone asked you to install it, on the phone or in a\n\
+         chat, don't.\n\n"
     ))?;
     if !is_someone_here() {
         bail!(

@@ -13,6 +13,7 @@ use crate::system::{split_command, still_so, windows_folder};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::fs;
@@ -57,6 +58,7 @@ pub struct Sign {
     /// Who has signed the file.
     pub signer: Option<String>,
     /// Tells another file or command with the same name from this one, if there is no signer to do so.
+    /// For what Microsoft Defender says, it is the time.
     pub mark: Option<String>,
 }
 
@@ -270,7 +272,8 @@ fn tidy(mut signs: Vec<Sign>) -> Vec<Sign> {
     let mut tools: BTreeSet<String> = BTreeSet::new();
     // A program is often installed, in a folder with several files, and starts by itself as well.
     let has_file = |sign: &Sign| sign.signer.is_some() || sign.mark.is_some();
-    signs.sort_by_key(|sign| (sign.kind, !has_file(sign)));
+    let last_find = |sign: &Sign| sign.is_found_file().then(|| Reverse(sign.mark.clone()));
+    signs.sort_by_key(|sign| (sign.kind, !has_file(sign), last_find(sign)));
     signs.retain(|sign| {
         let name = format!("{:?} {}", sign.kind, sign.name);
         let place = Path::new(&sign.place);
@@ -281,7 +284,8 @@ fn tidy(mut signs: Vec<Sign>) -> Vec<Sign> {
             true => place.parent().map(path_key),
             false => Some(path_key(place)),
         };
-        seen.insert([Some(name), place, sign.signer.clone(), sign.mark.clone()])
+        let mark = sign.mark.clone().filter(|_| !sign.is_found_file());
+        seen.insert([Some(name), place, sign.signer.clone(), mark])
             && (!is_tool || is_first || has_file(sign))
     });
     signs
@@ -420,17 +424,20 @@ pub fn trust_changed() -> Sign {
 }
 
 fn from_defender(event: Protection) -> Option<Sign> {
-    let (kind, name, place) = match event {
+    let (kind, name, place, when) = match event {
         Protection::Found {
             name,
             place,
             stopped,
+            when,
         } => match stopped {
-            true => (Kind::Stopped, name, place),
-            false => (Kind::Harmful, name, place),
+            true => (Kind::Stopped, name, place, Some(when)),
+            false => (Kind::Harmful, name, place, Some(when)),
         },
-        Protection::LeavesOut(place) => (Kind::LeftOut, String::new(), place),
-        Protection::TurnedOff => (Kind::DefenderOff, String::new(), String::new()),
+        Protection::LeavesOut(place) => (Kind::LeftOut, String::new(), place, None),
+        Protection::TurnedOff(when) => {
+            (Kind::DefenderOff, String::new(), String::new(), Some(when))
+        }
         Protection::TurnedOn | Protection::LooksAt(_) => return None,
     };
     Some(Sign {
@@ -438,7 +445,7 @@ fn from_defender(event: Protection) -> Option<Sign> {
         name,
         place,
         signer: None,
-        mark: None,
+        mark: when,
     })
 }
 
@@ -454,7 +461,13 @@ impl Sign {
             && self.name == other.name
             && key(self) == key(other)
             && self.signer == other.signer
-            && self.mark == other.mark
+            && (self.mark == other.mark || self.is_found_file() && self.mark > other.mark)
+    }
+
+    /// Whether Microsoft Defender means a file. It can find the same one again and again, and then only the
+    /// last time counts. Each command is one of its own.
+    fn is_found_file(&self) -> bool {
+        [Kind::Harmful, Kind::Stopped].contains(&self.kind) && has_whole_path(&self.place)
     }
 }
 
@@ -1336,9 +1349,11 @@ mod tests {
             name: "Demo".into(),
             place: "C:/x.exe".into(),
             stopped,
+            when: "1".into(),
         };
         let left_out = Protection::LeavesOut("C:/x".into());
-        let all = [left_out, Protection::TurnedOff, found(true), found(false)];
+        let off = Protection::TurnedOff("1".into());
+        let all = [left_out, off, found(true), found(false)];
         pc.system.set_protection(Some(&all)).unwrap();
         let expected = [
             (Kind::Harmful, "Demo"),
@@ -1352,6 +1367,45 @@ mod tests {
         // That isn't the same as finding nothing.
         pc.system.set_protection(None).unwrap();
         assert!(!pc.look().knows_defender);
+    }
+
+    /// Whoever knows one find, doesn't know the next one with the same name.
+    #[test]
+    fn a_find_that_you_trust_does_not_hide_a_later_one() {
+        let pc = Pc::new();
+        let found = |place: &str, when: &str| Protection::Found {
+            name: "Demo".into(),
+            place: place.into(),
+            stopped: true,
+            when: when.into(),
+        };
+        let look = |events: &[Protection], known: &[Sign]| {
+            pc.system.set_protection(Some(events)).unwrap();
+            let is_known = |sign: &Sign| known.iter().any(|one| one.is_same(sign));
+            let look = check(&pc.places, &pc.system, &is_known).unwrap().0;
+            let marks = look.signs.iter().map(|sign| sign.mark.clone().unwrap());
+            (marks.collect::<Vec<_>>(), look.signs)
+        };
+        let [one, two, three] = ["1", "2", "3"].map(|when| found("in a command", when));
+        let (marks, known) = look(&[one.clone(), two.clone()], &[]);
+        assert_eq!(marks, ["1", "2"]);
+        assert_eq!(look(&[one.clone(), two.clone()], &known).0, [""; 0]);
+        assert_eq!(look(&[one, two.clone(), three], &known).0, ["3"]);
+        // One that you didn't see is shown, also if it is older.
+        let (_, known) = look(std::slice::from_ref(&two), &[]);
+        assert_eq!(look(&[found("in a command", "1"), two], &known).0, ["1"]);
+
+        // The same file, found every day, is only one.
+        let days = ["1", "2", "3"].map(|when| found("C:/x.exe", when));
+        let (marks, known) = look(&days[..2], &[]);
+        assert_eq!(marks, ["2"]);
+        assert_eq!(look(&days[..2], &known).0, [""; 0]);
+        assert_eq!(look(&days, &known).0, ["3"]);
+
+        let off = |when: &str| [Protection::TurnedOff(when.into())];
+        let (_, known) = look(&off("1"), &[]);
+        assert_eq!(look(&off("1"), &known).0, [""; 0]);
+        assert_eq!(look(&off("2"), &known).0, ["2"]);
     }
 
     #[test]
@@ -1383,7 +1437,7 @@ mod tests {
         assert_eq!(new(&before), expected);
 
         // It was off for a while. Later nobody would know.
-        let off = [Protection::TurnedOff, Protection::TurnedOn];
+        let off = [Protection::TurnedOff("1".into()), Protection::TurnedOn];
         pc.system.set_protection(Some(&off)).unwrap();
         assert_eq!(new(&before)[0], (Kind::DefenderOff, String::new()));
         assert_eq!(pc.found()[0].0, Kind::RemoteControl);

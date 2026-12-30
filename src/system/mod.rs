@@ -19,7 +19,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-pub use defender::{Protection, still_so};
+pub use defender::{Protection, still_so, time_in_words};
 pub use fake::{FakePackage, FakeSystem};
 #[cfg(target_os = "linux")]
 pub use linux::{RealSystem, drives};

@@ -1,7 +1,7 @@
 //! Signs that something could take control: on the receipt, in `check`, and gone after `trust`.
 mod common;
 use common::{Pc, said};
-use engine::system::{FakeSystem, ItemKind, SystemItem, SystemState};
+use engine::system::{FakeSystem, ItemKind, Protection, SystemItem, SystemState};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -151,6 +151,36 @@ fn nothing_is_called_safe() {
     let unknown = pc.tool(&["trust", "nothing-like-this"]);
     assert_eq!(unknown.code, 1);
     assert!(unknown.err.contains("no sign called"), "{}", unknown.err);
+}
+
+#[test]
+fn a_find_says_when_and_which_program() {
+    let pc = Pc::new();
+    let find = |when: &str| Protection::Found {
+        name: "Demo".into(),
+        place: "in a command for bash.exe".into(),
+        stopped: true,
+        when: when.into(),
+    };
+    let first = find("2026-12-30T07:35:03.1510298Z");
+    system(&pc)
+        .set_protection(Some(std::slice::from_ref(&first)))
+        .unwrap();
+    let check = pc.tool(&["check"]).out;
+    assert!(check.contains("Microsoft Defender found Demo, and says it has stopped it"));
+    let place = "in a command for bash.exe, on 30 December 2026 at ";
+    assert!(check.contains(place), "{check}");
+
+    // To know this one doesn't mean to know the next one.
+    let trust = pc.answer(&["trust", "demo"], "y\n");
+    assert!(trust.out.contains(place), "{}", trust.out);
+    assert_eq!(pc.tool(&["check"]).code, 0);
+    let next = find("2027-01-03T07:35:03.1510298Z");
+    system(&pc).set_protection(Some(&[first, next])).unwrap();
+    let check = pc.tool(&["check"]);
+    assert_eq!(check.code, 1);
+    assert!(check.out.contains(" January 2027 at "), "{}", check.out);
+    assert!(!check.out.contains(place), "{}", check.out);
 }
 
 #[test]

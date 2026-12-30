@@ -253,9 +253,9 @@ it couldn't look at. `whatgotin check --full` also lists what starts by itself, 
 
 Many of these are fine: you may use AnyDesk yourself. **`whatgotin trust anydesk`** asks you, and then doesn't show it
 again until it is in another place or signed by someone else. If nobody has signed it, any change to the file is enough.
-Receipts still say how many signs aren't shown. `whatgotin trust` lists what you trust, and `--undo` takes it back.
-It only takes the answer from a terminal, and agents such as Claude Code have none. If an install changes the list,
-its receipt says so.
+If Microsoft Defender finds something again, you always see that. Receipts still say how many signs aren't shown.
+`whatgotin trust` lists what you trust, and `--undo` takes it back. It only takes the answer from a terminal, and agents
+such as Claude Code have none. If an install changes the list, its receipt says so.
 
 A sign is no proof, and no signs don't mean that all is well. Someone who gets in can copy your passwords within
 seconds, and a removal doesn't change that. What this can show you is what they left behind to come back.
