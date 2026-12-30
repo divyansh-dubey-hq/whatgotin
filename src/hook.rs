@@ -1,5 +1,7 @@
-//! What Claude Code tells us before and after its commands. Nothing in here may stand in its way: we
-//! never answer whether a command may run, never change one, and when something fails we only say so.
+//! What Claude Code tells us before and after its commands. Nothing in here may stand in its way by
+//! accident: we never change a command, and when something fails we only say so. We only stop one if you
+//! have turned that on, and never say yes to one for you.
+use crate::block;
 use crate::installs::{Language, Reach, look_at};
 use crate::open::{self, Install, News, Told};
 use crate::places::{APP, Places};
@@ -86,8 +88,12 @@ fn before(
     let around = event.cwd.as_ref().map(|folder| Around {
         folder: folder.clone(),
         home: places.roots[0].clone(),
+        script: None,
     });
     let found = look_at(line, language, around.as_ref());
+    if !found.stops.is_empty() && block::is_on(store) {
+        return Some(block::answer(&found.stops, &places.roots[0]));
+    }
     if found.reach == Reach::Nothing {
         return None;
     }

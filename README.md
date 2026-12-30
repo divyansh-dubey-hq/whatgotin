@@ -189,7 +189,8 @@ whatgotin has recorded this install:
   Saved as "bun". To reverse all of this: whatgotin remove bun
 ```
 
-- **It never changes a command, never stops one, and never answers a question about permissions for you.**
+- **It never changes a command, and never answers a question about permissions for you.** It only stops one if you
+  turn that on, and then only for [a few clear signs](#stop-it-before-it-runs).
 - `whatgotin auto on` shows what it will add to `~/.claude/settings.json`, and asks first. `whatgotin auto off`
   takes exactly that out again, and `whatgotin auto` tells you whether it's on.
 - Claude only hears the name of the receipt, which comes from its own command. It doesn't get names of files
@@ -263,6 +264,46 @@ such as Claude Code have none. If an install changes the list, its receipt says 
 A sign is no proof, and no signs don't mean that all is well. Someone who gets in can copy your passwords within
 seconds, and a removal doesn't change that. What this can show you is what they left behind to come back.
 
+### Stop it before it runs
+
+All of this comes after an install. In Claude Code, `whatgotin` can also look before it. This is off unless you turn
+it on, and it needs the [automatic receipts](#automatic-receipts-in-claude-code):
+
+```sh
+whatgotin auto block on
+```
+
+From then on, it reads each command before Claude Code runs it, and the scripts that it starts. It stops the command if
+one of them would:
+
+- turn off a protection: Microsoft Defender, the firewall, the question before a program gets admin rights,
+  Gatekeeper, SELinux or AppArmor
+- install, download or start a program for remote control, or open Remote Desktop
+- let someone sign in with a new SSH key, or give an account admin rights
+- run scrambled text
+
+```text
+whatgotin has stopped a command before it ran. It would:
+
+  - turn off the firewall
+    Command   ufw disable
+    In        ~/app/setup.sh
+```
+
+Claude hears why, and that it shouldn't try another way. If you do want it, run it yourself in a terminal.
+`whatgotin auto block off` ends all this. It asks you first. If Claude Code tries that itself, it is stopped too.
+
+It only knows what is written there. These go by without a word:
+
+- what a script hides, downloads or puts together while it runs. `curl ... | sh` goes by too, because many good tools
+  are installed that way
+- what a script only does if it is asked to, for example with `./firewall.sh off`
+- what a program or a package does without saying so, such as the install scripts of what `npm install` gets
+- what runs in a container or on another computer, what you run yourself, and what other agents run
+- an agent that is set on getting around this, for example by editing the settings of Claude Code
+
+So this isn't a virus scanner, and a command that goes by can still do harm.
+
 ## Commands
 
 The saved record of an install is called a receipt.
@@ -276,6 +317,8 @@ The saved record of an install is called a receipt.
   belongs together. `start` can have a `--name`.
 - **`whatgotin auto on`** records what [Claude Code installs](#automatic-receipts-in-claude-code), and
   `whatgotin auto off` ends that.
+- **`whatgotin auto block on`** also [stops a command before it runs](#stop-it-before-it-runs), on a few clear signs
+  that it would hand over your computer. `whatgotin auto block off` ends that.
 - **`whatgotin finish`** saves the receipt of an install that was cut off, for example by a restart.
   With `--discard` it throws the unfinished record away instead, and removes nothing.
 - **`whatgotin list`** lists your receipts.

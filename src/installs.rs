@@ -2,8 +2,9 @@
 //! look at the whole computer takes seconds, so most of them must go by without one.
 //!
 //! When in doubt the answer is yes: that costs a few seconds, and a missed install has no receipt.
+use crate::block::{self, Stop, Why};
 use crate::places::APP;
-use crate::scripts::{self, Around, Script};
+use crate::scripts::{self, Around, Commands, Script};
 use std::path::{Path, PathBuf};
 
 /// How much of the computer a command may change.
@@ -42,6 +43,8 @@ pub struct Found {
     pub about: String,
     /// The scripts that these commands are in, the outer ones first.
     pub scripts: Vec<PathBuf>,
+    /// The commands that would be stopped, if you have turned that on.
+    pub stops: Vec<Stop>,
 }
 
 /// `around` helps to open the scripts that the line runs.
@@ -53,21 +56,25 @@ pub fn look_at(line: &str, language: Language, around: Option<&Around>) -> Found
         around: around.cloned(),
         files_left: MOST_FILES,
         in_own_python: false,
+        stops: Vec::new(),
+        inside: Vec::new(),
+        is_sure: true,
+        records_itself: false,
     };
-    // It records by itself, and two recordings at a time don't work.
-    let records = ["run", "start", "stop", "finish"];
-    let is_ours = commands.iter().any(|command| {
-        let first = command.arguments().first().copied();
-        command.program() == APP && first.is_some_and(|word| records.contains(&word))
-    });
-    let reach = match is_ours {
-        true => Reach::Nothing,
-        false => of(&commands, language, 0, &mut search),
-    };
+    let reach = of(&commands, language, 0, &mut search);
+    if search.records_itself {
+        return Found {
+            reach: Reach::Nothing,
+            about: String::new(),
+            scripts: Vec::new(),
+            stops: search.stops,
+        };
+    }
     Found {
         reach,
         about: search.about.join("; "),
         scripts: search.scripts,
+        stops: search.stops,
     }
 }
 
@@ -83,25 +90,37 @@ struct Search {
     files_left: usize,
     /// From here on, `pip` installs into the project.
     in_own_python: bool,
+    stops: Vec<Stop>,
+    /// The scripts that we are in now.
+    inside: Vec<PathBuf>,
+    /// Whether what we read now is really run, and not only words in a program.
+    is_sure: bool,
+    /// Whether there is a recording of ours in it. Two at a time don't work.
+    records_itself: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-struct Command {
-    words: Vec<String>,
+pub(crate) struct Command {
+    pub(crate) words: Vec<String>,
     /// Whether the output of the command before goes into this one.
     is_piped: bool,
     /// Files that the output goes into.
-    writes_to: Vec<String>,
+    pub(crate) writes_to: Vec<String>,
     /// Commands whose output is part of this one, as in `sh -c "$(curl …)"`.
-    inside: Vec<String>,
+    pub(crate) inside: Vec<String>,
     /// The lines after `<<EOF`.
     typed: Vec<String>,
+    /// Not a command, but the start of a block, with the name of its function if it has one.
+    opens: Option<String>,
+    /// Not a command, but the end of a block.
+    closes: bool,
 }
 
 /// These only start the command that comes after them.
 const BEFORE_OTHERS: &[&str] = &[
-    "!", "&", ".", "{", "builtin", "command", "do", "doas", "elif", "else", "env", "exec", "if",
-    "nice", "nohup", "sudo", "then", "time", "timeout", "until", "while", "xargs",
+    "!", "&", ".", "{", "builtin", "command", "do", "doas", "elif", "else", "env", "exec", "gsudo",
+    "if", "nice", "nohup", "pkexec", "setsid", "sudo", "then", "time", "timeout", "until", "while",
+    "xargs",
 ];
 /// What they run is in a container or on another computer.
 const ELSEWHERE: &[&str] = &[
@@ -128,7 +147,7 @@ const SHELLS: &[&str] = &[
     "sh",
     "zsh",
 ];
-const DOWNLOADERS: &[&str] = &[
+pub(crate) const DOWNLOADERS: &[&str] = &[
     "curl",
     "fetch",
     "invoke-restmethod",
@@ -186,7 +205,7 @@ const OPTIONS_WITH_A_WORD: &[&str] = &[
 
 impl Command {
     /// The words without `sudo`, `A=1` and the like in front.
-    fn real(&self) -> &[String] {
+    pub(crate) fn real(&self) -> &[String] {
         let mut words = &self.words[..];
         let mut after = String::new();
         while let Some((first, rest)) = words.split_first() {
@@ -216,7 +235,7 @@ impl Command {
     }
 
     /// `/usr/bin/NPM.cmd` is `npm`, and `pip3.12` is `pip`.
-    fn program(&self) -> String {
+    pub(crate) fn program(&self) -> String {
         let name = self.real().first().map(|word| name_of(word));
         let name = name.unwrap_or_default();
         match name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.') {
@@ -229,12 +248,12 @@ impl Command {
         self.real().join(" ")
     }
 
-    fn arguments(&self) -> Vec<&str> {
+    pub(crate) fn arguments(&self) -> Vec<&str> {
         self.real().iter().skip(1).map(String::as_str).collect()
     }
 
     /// The files that a download goes into.
-    fn saves_to(&self) -> Vec<&str> {
+    pub(crate) fn saves_to(&self) -> Vec<&str> {
         let program = self.program();
         if !DOWNLOADERS.contains(&program.as_str()) {
             return Vec::new();
@@ -297,9 +316,8 @@ impl Command {
         lines.join("\n")
     }
 
-    /// Whether this runs a file with one of these names.
-    fn runs_one_of(&self, names: &[String]) -> bool {
-        let is_one = |word: &str| names.contains(&name_of(word));
+    /// The names of the files that this may run.
+    fn may_run(&self) -> Vec<String> {
         let program = self.program();
         let runs_files = [
             "node",
@@ -313,9 +331,10 @@ impl Command {
             "start",
             "start-process",
         ];
-        self.real().first().is_some_and(|word| is_one(word))
-            || (SHELLS.contains(&&*program) || runs_files.contains(&&*program))
-                && self.arguments().iter().any(|word| is_one(word))
+        let runs_them = SHELLS.contains(&&*program) || runs_files.contains(&&*program);
+        let words = self.real().iter();
+        let words = words.take(if runs_them { usize::MAX } else { 1 });
+        words.map(|word| name_of(word)).collect()
     }
 
     fn is_download(&self, language: Language, depth: usize) -> bool {
@@ -332,9 +351,56 @@ impl Command {
                 .any(|word| word.to_lowercase().contains("downloadstring"))
             || self.inside.iter().any(downloads)
     }
+
+    /// Whether this turns scrambled text back into one that can be read.
+    fn unscrambles(&self, language: Language, depth: usize) -> bool {
+        let arguments = self.arguments();
+        let has_letter = |letter: char| {
+            let mut options = arguments.iter().filter(|word| !word.starts_with("--"));
+            options.any(|word| word.starts_with('-') && word.to_lowercase().contains(letter))
+        };
+        let first = arguments.first().copied().unwrap_or_default();
+        let does = match self.program().as_str() {
+            "base32" | "base64" | "gbase64" => has_letter('d') || arguments.contains(&"--decode"),
+            "openssl" => ["base64", "enc"].contains(&first) && arguments.contains(&"-d"),
+            "xxd" => has_letter('r'),
+            _ => {
+                // One with spaces is a text for another program.
+                let mut words = self.words.iter().filter(|word| !word.contains(' '));
+                words.any(|word| word.to_lowercase().contains("frombase64string"))
+            }
+        };
+        let is_in = |line: &String| {
+            let commands = parse(line, language, depth + 1);
+            let mut commands = commands.iter();
+            commands.any(|command| command.unscrambles(language, depth + 1))
+        };
+        does || self.inside.iter().any(is_in)
+    }
+
+    /// `eval "$(… | base64 -d)"`. If it is only a part of what is run, it is a value, such as a password.
+    fn runs_what_it_unscrambles(&self, language: Language, depth: usize) -> bool {
+        let program = self.program();
+        let has = |word: &str| self.words.iter().any(|other| other == word);
+        let is_run = match is_expression(&program) {
+            true => has("$()") || has("()") || program.ends_with("()"),
+            false => {
+                let mut words = self.words.iter();
+                let has_text = words.any(|word| word.starts_with('-') && word.ends_with('c'));
+                SHELLS.contains(&&*program) && (has("<()") || has_text && has("$()"))
+            }
+        };
+        let mut inside = self.inside.iter();
+        is_run
+            && inside.any(|line| {
+                let commands = parse(line, language, depth + 1);
+                let mut commands = commands.iter();
+                commands.any(|command| command.unscrambles(language, depth + 1))
+            })
+    }
 }
 
-fn name_of(word: &str) -> String {
+pub(crate) fn name_of(word: &str) -> String {
     let name = word
         .rsplit(['/', '\\'])
         .next()
@@ -355,12 +421,33 @@ fn of(commands: &[Command], language: Language, depth: usize, search: &mut Searc
     // Files that this line writes itself, and the text in them. They aren't there to be opened yet.
     let mut written: Vec<(Vec<String>, String)> = Vec::new();
     let mut text_before = String::new();
+    let mut scrambled_before = false;
+    let mut command_before = String::new();
+    let was_sure = search.is_sure;
+    let mut blocks = Blocks::default();
     for command in commands {
+        if blocks.enter(command, commands, language) {
+            continue;
+        }
+        search.is_sure = was_sure && !blocks.may_not_run();
+        search.records_itself |= records(command);
         if !command.is_piped {
             download_before = false;
             downloads.clear();
+            scrambled_before = false;
         }
-        let from_web = saved.iter().find(|(names, _)| command.runs_one_of(names));
+        if scrambled_before && runs_only_its_input(command) {
+            let shown = format!("{command_before} | {}", command.text());
+            search.stop(command, Some(shown));
+        } else {
+            let runs_it = command.runs_what_it_unscrambles(language, depth);
+            search.stop(command, runs_it.then(|| command.text()));
+        }
+        scrambled_before |= command.unscrambles(language, depth);
+        command_before = command.text();
+        let runs = command.may_run();
+        let is_run = |names: &[String]| names.iter().any(|name| runs.contains(name));
+        let from_web = saved.iter().find(|(names, _)| is_run(names));
         let found = if download_before && runs_its_input(command) {
             search.about.append(&mut downloads);
             Reach::Everything
@@ -370,7 +457,7 @@ fn of(commands: &[Command], language: Language, depth: usize, search: &mut Searc
         } else {
             of_one(command, language, depth, search)
         };
-        let found = found.max(of_written(command, &written, depth, search));
+        let found = found.max(of_written(&runs, &written, depth, search));
         let mut text = command.own_text();
         if command.is_piped {
             text = format!("{text_before}\n{text}");
@@ -408,12 +495,96 @@ fn of(commands: &[Command], language: Language, depth: usize, search: &mut Searc
             search.around = around.and_then(|around| scripts::folder_of(word, &around));
         }
     }
+    search.is_sure = was_sure;
     most
+}
+
+/// Whether this is one of our own recordings.
+fn records(command: &Command) -> bool {
+    let first = command.arguments().first().copied();
+    let is_one = |word| ["finish", "run", "start", "stop"].contains(&word);
+    command.program() == APP && first.is_some_and(is_one)
+}
+
+/// The blocks of a script that we are in, and whether each of them may never run.
+#[derive(Default)]
+struct Blocks(Vec<(Block, bool)>);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Block {
+    Braces,
+    If,
+    Case,
+}
+
+impl Blocks {
+    fn may_not_run(&self) -> bool {
+        self.0.iter().any(|(_, may_not)| *may_not)
+    }
+
+    /// Returns whether this was only the start or the end of a block, and no command.
+    fn enter(&mut self, command: &Command, all: &[Command], language: Language) -> bool {
+        if let Some(name) = &command.opens {
+            let may_not = !name.is_empty() && !is_used(name, all);
+            self.0.push((Block::Braces, may_not));
+            return true;
+        }
+        if command.closes {
+            self.leave(Block::Braces);
+            return true;
+        }
+        if language != Language::Shell {
+            return false;
+        }
+        let mut words = command.words.iter().map(String::as_str);
+        match words.find(|word| !["do", "else", "then"].contains(word)) {
+            // It depends on what someone asks the script for.
+            Some("if") => self.0.push((Block::If, has_argument(command))),
+            Some("elif") => {
+                let mut blocks = self.0.iter_mut().rev();
+                if let Some(last) = blocks.find(|(block, _)| *block == Block::If) {
+                    last.1 |= has_argument(command);
+                }
+            }
+            // Only one of its parts runs.
+            Some("case") => self.0.push((Block::Case, true)),
+            Some("fi") => self.leave(Block::If),
+            Some("esac") => self.leave(Block::Case),
+            _ => {}
+        }
+        false
+    }
+
+    fn leave(&mut self, block: Block) {
+        if let Some(at) = self.0.iter().rposition(|(open, _)| *open == block) {
+            self.0.truncate(at);
+        }
+    }
+}
+
+/// Whether anything here could call this function.
+fn is_used(name: &str, all: &[Command]) -> bool {
+    let is_it = |word: &String| word.eq_ignore_ascii_case(name);
+    all.iter().any(|command| {
+        let is_definition = command.words.first().is_some_and(|word| word == "function");
+        !is_definition && command.words.iter().any(is_it)
+            || command.inside.iter().any(|line| line.contains(name))
+    })
+}
+
+/// Whether this looks at `$1`, `$@` and the like.
+fn has_argument(command: &Command) -> bool {
+    let is_one = |rest: &str| {
+        let rest = rest.strip_prefix('{').unwrap_or(rest);
+        rest.starts_with(|c: char| "123456789@*#".contains(c))
+    };
+    let mut texts = command.words.iter().chain(&command.inside);
+    texts.any(|text| text.split('$').skip(1).any(is_one))
 }
 
 /// What is in the files that this command runs and that the same line wrote before.
 fn of_written(
-    command: &Command,
+    runs: &[String],
     written: &[(Vec<String>, String)],
     depth: usize,
     search: &mut Search,
@@ -424,19 +595,17 @@ fn of_written(
     }
     for (names, text) in written
         .iter()
-        .filter(|(names, _)| command.runs_one_of(names))
+        .filter(|(names, _)| names.iter().any(|name| runs.contains(name)))
     {
         if search.files_left == 0 {
             break;
         }
         search.files_left -= 1;
         for name in names {
-            let script = scripts::commands_in(Path::new(name), text.clone(), true);
-            let Some((text, language)) = script else {
+            let Some(script) = scripts::commands_in(Path::new(name), text.clone(), true) else {
                 continue;
             };
-            let commands = parse(&text, language, depth + 1);
-            let found = of(&commands, language, depth + 1, search);
+            let found = of_text(&script, depth, search);
             most = most.max(found);
             if found == Reach::Everything {
                 break;
@@ -444,6 +613,27 @@ fn of_written(
         }
     }
     most
+}
+
+/// What the text of a script does.
+fn of_text(script: &Commands, depth: usize, search: &mut Search) -> Reach {
+    let Commands {
+        text,
+        language,
+        sure,
+    } = script;
+    let was_sure = search.is_sure;
+    search.is_sure &= sure.is_none();
+    let commands = parse(text, *language, depth + 1);
+    let found = of(&commands, *language, depth + 1, search);
+    search.is_sure = was_sure;
+    if let Some(sure) = sure {
+        let commands = parse(sure, *language, depth + 1);
+        search.only_for_stops(|search| {
+            of(&commands, *language, depth + 1, search);
+        });
+    }
+    found
 }
 
 /// `source .venv/bin/activate`: from here on, `pip` installs into the project.
@@ -470,10 +660,75 @@ fn runs_its_input(command: &Command) -> bool {
     }
 }
 
+/// The same without `… | bash x.sh`, where the text is only something that the script reads.
+fn runs_only_its_input(command: &Command) -> bool {
+    let arguments = command.arguments();
+    let has_file = SHELLS.contains(&command.program().as_str())
+        && !arguments.contains(&"-s")
+        && arguments.iter().any(|word| !word.starts_with('-'));
+    runs_its_input(command) && !has_file
+}
+
+/// Whether this only says what it would do, or something about itself.
+fn only_asks(command: &Command) -> bool {
+    let arguments = command.arguments();
+    let mut pairs = command.words.windows(2);
+    if pairs.any(|pair| pair[0] == "command" && ["-V", "-v"].contains(&&*pair[1])) {
+        return true;
+    }
+    let runs_a_text = ["bash", "dash", "ksh", "sh", "zsh"].contains(&command.program().as_str())
+        && arguments
+            .iter()
+            .any(|word| word.starts_with('-') && !word.starts_with("--") && word.ends_with('c'));
+    let words = ["--help", "--dry-run", "--whatif"];
+    // Before another word, it is the version that is wanted: `cargo install x --version 1.2`.
+    let asks_version = arguments.last() == Some(&"--version");
+    let arguments = arguments.iter().map(|word| word.to_lowercase());
+    // What comes after `sh -c "…"` is for that text, and not for the shell.
+    let mut asks = arguments.map(|word| words.contains(&&*word) || word == "-whatif");
+    !runs_a_text && (asks_version || asks.any(|asks| asks))
+}
+
+impl Search {
+    /// Reads something that says nothing about what is installed.
+    fn only_for_stops(&mut self, read: impl FnOnce(&mut Search)) {
+        let (about, scripts) = (self.about.len(), self.scripts.len());
+        read(self);
+        self.about.truncate(about);
+        self.scripts.truncate(scripts);
+    }
+
+    /// Reads what runs in a shell of its own. Where that goes with `cd` changes nothing for us.
+    fn apart(&mut self, read: impl FnOnce(&mut Search) -> Reach) -> Reach {
+        let (around, in_own_python) = (self.around.clone(), self.in_own_python);
+        let found = read(self);
+        (self.around, self.in_own_python) = (around, in_own_python);
+        found
+    }
+
+    /// `scrambled` is what to show if the command runs a text that nobody can read.
+    fn stop(&mut self, command: &Command, scrambled: Option<String>) {
+        if !self.is_sure || only_asks(command) {
+            return;
+        }
+        let found = match scrambled {
+            Some(shown) => Some((Why::Scrambled, shown)),
+            None => {
+                let why = block::why(command, self.around.as_ref());
+                why.map(|why| (why, block::text(command)))
+            }
+        };
+        let stop = found.map(|(why, command)| Stop {
+            why,
+            command,
+            script: self.inside.last().cloned(),
+        });
+        self.stops.extend(stop);
+    }
+}
+
 fn of_one(command: &Command, language: Language, depth: usize, search: &mut Search) -> Reach {
-    let only_asks = ["--help", "--version", "--dry-run", "--whatif"];
-    let asks = |word: &&str| only_asks.contains(&word.to_lowercase().as_str());
-    if ELSEWHERE.contains(&command.program().as_str()) || command.arguments().iter().any(asks) {
+    if ELSEWHERE.contains(&command.program().as_str()) || only_asks(command) {
         return Reach::Nothing;
     }
     let itself = of_itself(command, language, depth, search);
@@ -496,17 +751,28 @@ fn of_its_scripts(command: &Command, depth: usize, search: &mut Search) -> Reach
     let in_own_python = search.in_own_python;
     for Script {
         file,
-        text,
-        language,
+        commands,
+        is_of_agent,
     } in texts
     {
-        let commands = parse(&text, language, depth + 1);
-        let place = search.scripts.len();
-        let found = of(&commands, language, depth + 1, search);
-        if found > Reach::Nothing && !search.scripts.contains(&file) {
-            search.scripts.insert(place, file);
+        search.inside.push(file.clone());
+        search.around = Some(Around {
+            script: file.parent().map(Path::to_path_buf),
+            ..around.clone()
+        });
+        if is_of_agent {
+            search.only_for_stops(|search| {
+                of_text(&commands, depth, search);
+            });
+        } else {
+            let place = search.scripts.len();
+            let found = of_text(&commands, depth, search);
+            if found > Reach::Nothing && !search.scripts.contains(&file) {
+                search.scripts.insert(place, file);
+            }
+            most = most.max(found);
         }
-        most = most.max(found);
+        search.inside.pop();
         // It ran in a shell of its own.
         search.around = Some(around.clone());
         search.in_own_python = in_own_python;
@@ -519,19 +785,43 @@ fn of_itself(command: &Command, language: Language, depth: usize, search: &mut S
     let arguments = command.arguments();
     let mut most = Reach::Nothing;
     if depth < DEEPEST {
-        let lines = command.inside.iter();
-        for line in lines {
-            let inner = parse(line, language, depth + 1);
-            most = most.max(of(&inner, language, depth + 1, search));
+        // `apps=(…)` and `@(…)` are most often lists of words, and not commands.
+        let is_list = |word: &String| word.ends_with("=()") || word.ends_with("@()");
+        let was_sure = search.is_sure;
+        search.is_sure &= !command.words.iter().any(is_list);
+        for line in &command.inside {
+            most = most.max(search.apart(|search| of_line(line, language, depth, search)));
+        }
+        search.is_sure = was_sure;
+        if let Some((line, language)) = hands_on(command) {
+            most = most.max(search.apart(|search| of_line(&line, language, depth, search)));
+        }
+        if program == APP && arguments.first() == Some(&"run") {
+            let (line, language) = in_our_run(&arguments[1..]);
+            // It has a receipt of its own.
+            search.only_for_stops(|search| {
+                search.apart(|search| of_line(&line, language, depth, search));
+            });
+        }
+        // `su -c "…"` and `sudo -s <<EOF`
+        if ["runuser", "su"].contains(&&*program) || command.real().is_empty() {
+            let mut pairs = arguments.windows(2);
+            let text = pairs.find(|pair| ["--command", "-c"].contains(&pair[0]));
+            let texts = text.map(|pair| pair[1]).into_iter();
+            for text in texts.chain(command.typed.iter().map(String::as_str)) {
+                let read = |search: &mut Search| of_line(text, Language::Shell, depth, search);
+                most = most.max(search.apart(read));
+            }
         }
     }
     let runs_text = SHELLS.contains(&program.as_str()) || is_expression(&program);
     if runs_text {
-        if command.is_download(language, depth) {
+        let is_download = command.is_download(language, depth);
+        if is_download {
             search.about.push(command.text());
             search.about.extend(command.inside.iter().cloned());
-            return Reach::Everything;
         }
+        let known = (search.about.len(), search.scripts.len());
         if depth < DEEPEST {
             let inner = match program.as_str() {
                 // In `cmd`, a `\\` is only part of a path too.
@@ -546,6 +836,9 @@ fn of_itself(command: &Command, language: Language, depth: usize, search: &mut S
             let is_windows = ["cmd", "powershell", "pwsh"].contains(&program.as_str());
             let texts: Vec<String> = match start.filter(|_| is_windows) {
                 Some(at) => vec![arguments[at + 1..].join(" ")],
+                None if program == "powershell" => {
+                    without_command(&arguments).into_iter().collect()
+                }
                 None => {
                     let is_command = |at: usize| {
                         let before = at.checked_sub(1).map_or("", |before| arguments[before]);
@@ -559,9 +852,18 @@ fn of_itself(command: &Command, language: Language, depth: usize, search: &mut S
                 }
             };
             for text in texts.iter().chain(&command.typed) {
-                let commands = parse(text, inner, depth + 1);
-                most = most.max(of(&commands, inner, depth + 1, search));
+                let read = |search: &mut Search| of_line(text, inner, depth, search);
+                most = most.max(match is_expression(&program) {
+                    true => read(search),
+                    false => search.apart(read),
+                });
             }
+        }
+        if is_download {
+            // The rest was only read for what would be stopped.
+            search.about.truncate(known.0);
+            search.scripts.truncate(known.1);
+            return Reach::Everything;
         }
         if arguments.iter().any(|word| is_installer(word)) {
             search.about.push(command.text());
@@ -584,6 +886,89 @@ fn of_itself(command: &Command, language: Language, depth: usize, search: &mut S
         most = most.max(Reach::Settings);
     }
     most
+}
+
+/// Reads a line that is inside of another one.
+fn of_line(line: &str, language: Language, depth: usize, search: &mut Search) -> Reach {
+    let commands = parse(line, language, depth + 1);
+    of(&commands, language, depth + 1, search)
+}
+
+/// What `powershell` runs if nothing says that it is a command. After `-File`, it is none.
+fn without_command(arguments: &[&str]) -> Option<String> {
+    let with_a_word = [
+        "-ep",
+        "-ex",
+        "-executionpolicy",
+        "-version",
+        "-w",
+        "-windowstyle",
+    ];
+    let mut words = arguments.iter().enumerate();
+    while let Some((at, word)) = words.next() {
+        let word = word.to_lowercase();
+        if with_a_word.contains(&&*word) {
+            words.next();
+        } else if word == "-" || word.starts_with("-e") || word.starts_with("-f") {
+            return None;
+        } else if !word.starts_with('-') {
+            return (!word.ends_with(".ps1")).then(|| arguments[at..].join(" "));
+        }
+    }
+    None
+}
+
+/// The install in `whatgotin run --name x …`.
+fn in_our_run(arguments: &[&str]) -> (String, Language) {
+    let mut line = Vec::new();
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        match *word {
+            "--add-to" | "--name" | "--shell" if line.is_empty() => _ = words.next(),
+            _ if word.starts_with("--") && line.is_empty() => {}
+            _ => line.push(*word),
+        }
+    }
+    let language = match cfg!(windows) {
+        true => Language::PowerShell,
+        false => Language::Shell,
+    };
+    (line.join(" "), language)
+}
+
+/// The command line in the arguments of one that starts others, such as
+/// `Start-Process powershell -ArgumentList "…"`.
+fn hands_on(command: &Command) -> Option<(String, Language)> {
+    let (program, arguments) = (command.program(), command.arguments());
+    if !["saps", "start", "start-process"].contains(&&*program) {
+        return None;
+    }
+    let mut line = Vec::new();
+    let with_a_word = [
+        "-credential",
+        "-redirectstandarderror",
+        "-redirectstandardinput",
+        "-redirectstandardoutput",
+        "-verb",
+        "-windowstyle",
+        "-workingdirectory",
+    ];
+    let (mut file, mut words) = (None, arguments.iter());
+    while let Some(word) = words.next() {
+        match word.to_lowercase().as_str() {
+            option if with_a_word.contains(&option) => _ = words.next(),
+            "" | "-argumentlist" | "-args" | "-filepath" | "-nonewwindow" | "-passthru"
+            | "-wait" => {}
+            _ if file.is_none() => file = Some(word),
+            // A list, as in `-ArgumentList "-Command", "…"`.
+            _ => line.push(word.replace(',', " ")),
+        }
+    }
+    let file = file?.replace('"', "");
+    Some((
+        format!("& \"{file}\" {}", line.join(" ")),
+        Language::PowerShell,
+    ))
 }
 
 fn is_expression(program: &str) -> bool {
@@ -625,7 +1010,7 @@ fn is_installer(word: &str) -> bool {
 }
 
 /// Whether this puts new things on the computer, and not only into the project.
-fn installs(program: &str, arguments: &[&str], in_own_python: bool) -> bool {
+pub(crate) fn installs(program: &str, arguments: &[&str], in_own_python: bool) -> bool {
     let mut plain: Vec<&str> = Vec::new();
     let mut before = "";
     for word in arguments {
@@ -676,6 +1061,7 @@ fn installs(program: &str, arguments: &[&str], in_own_python: bool) -> bool {
                 }
                 || first.ends_with("setup.py") && second == "install"
         }
+        "winget" if first == "add" => true,
         "pip" | "pip3" | "pipx" | "gem" | "volta" | "fnm" | "nvm" | "pyenv" | "rbenv"
         | "nodenv" | "goenv" | "asdf" | "sdk" | "port" | "snap" | "flatpak" | "scoop" | "choco"
         | "winget" | "conda" | "mamba" | "micromamba" | "helm" | "krew" => {
@@ -865,11 +1251,7 @@ fn sets(program: &str, arguments: &[&str], command: &Command) -> bool {
 
 /// Takes a line apart. This isn't a whole shell, only enough to see which programs it runs.
 fn parse(line: &str, language: Language, depth: usize) -> Vec<Command> {
-    let mut reader = Reader {
-        letters: line.chars().collect(),
-        at: 0,
-        language,
-    };
+    let mut reader = Reader::new(line, language);
     match depth < DEEPEST {
         true => reader.commands(),
         false => Vec::new(),
@@ -880,9 +1262,64 @@ struct Reader {
     letters: Vec<char>,
     at: usize,
     language: Language,
+    /// How many `$(` we are in.
+    open: usize,
+    /// One `<<EOF` had no end, so that isn't what it means here.
+    has_open_text: bool,
+}
+
+/// The name in `setup()`, `setup ()` and `function setup`.
+fn function_name(words: &[String]) -> Option<String> {
+    let name = match words {
+        [keyword, name, ..] if ["filter", "function"].contains(&&**keyword) => name,
+        [name] if name.ends_with("()") => name,
+        [name, brackets] if brackets == "()" => name,
+        _ => return None,
+    };
+    Some(name.trim_end_matches("()").to_string())
 }
 
 impl Reader {
+    fn new(text: &str, language: Language) -> Reader {
+        Reader {
+            letters: text.chars().collect(),
+            at: 0,
+            language,
+            open: 0,
+            has_open_text: false,
+        }
+    }
+
+    /// PowerShell: the text from `@'` to `'@`, which can have any quotes in it, and its own quote.
+    fn here_text(&mut self) -> Option<(String, char)> {
+        let quote = self.peek(1).filter(|c| ['\'', '"'].contains(c))?;
+        let is_start = self.language == Language::PowerShell && self.peek(0) == Some('@');
+        if !is_start || !self.peek(2).is_some_and(|c| ['\n', '\r'].contains(&c)) {
+            return None;
+        }
+        let start = self.at + 2;
+        let rest = &self.letters[start..];
+        let end = rest
+            .windows(3)
+            .position(|three| three == ['\n', quote, '@']);
+        let end = end.map_or(self.letters.len(), |at| start + at);
+        self.at = (end + 3).min(self.letters.len());
+        Some((self.letters[start..end].iter().collect(), quote))
+    }
+
+    /// The start of a block, after what was read of its line.
+    fn opened(all: &[Command], now: &Command) -> Command {
+        let name = function_name(&now.words).or_else(|| {
+            // The bracket is on a line of its own.
+            let before = all.last().filter(|_| now.words.is_empty())?;
+            function_name(&before.words)
+        });
+        Command {
+            opens: Some(name.unwrap_or_default()),
+            ..Command::default()
+        }
+    }
+
     fn peek(&self, ahead: usize) -> Option<char> {
         self.letters.get(self.at + ahead).copied()
     }
@@ -950,6 +1387,14 @@ impl Reader {
                         ends.push(word)
                     }
                 }
+                '<' if !is_shell && self.peek(1) == Some('#') => {
+                    while self.at < self.letters.len()
+                        && !(self.peek(0) == Some('#') && self.peek(1) == Some('>'))
+                    {
+                        self.at += 1;
+                    }
+                    self.at = (self.at + 2).min(self.letters.len());
+                }
                 '<' | '>' if self.peek(1) == Some('(') && is_shell => {
                     self.at += 2;
                     let text = self.until_closed();
@@ -970,7 +1415,15 @@ impl Reader {
                 '{' | '}' if !is_shell => {
                     self.at += 1;
                     let is_piped = now.is_piped && letter == '{';
+                    let block = match letter {
+                        '{' => Reader::opened(&all, &now),
+                        _ => Command {
+                            closes: true,
+                            ..Command::default()
+                        },
+                    };
                     finish(&mut all, &mut now, is_piped);
+                    all.push(block);
                 }
                 '(' if now.words.is_empty() && is_shell => self.at += 1,
                 '(' => {
@@ -989,8 +1442,15 @@ impl Reader {
                     now.inside.extend(inside);
                     // `2>file`
                     let is_number = !word.is_empty() && word.chars().all(|c| c.is_ascii_digit());
+                    if is_shell && word == "}" && now.words.is_empty() {
+                        all.push(Command {
+                            closes: true,
+                            ..Command::default()
+                        });
+                    }
                     if is_shell && word == "{" {
                         // `setup() { … }`: only what is in it matters.
+                        all.push(Reader::opened(&all, &now));
                         now.words.clear();
                     } else if !(is_number && self.peek(0) == Some('>')) {
                         now.words.push(word);
@@ -1012,6 +1472,17 @@ impl Reader {
         while let Some(letter) = self.peek(0) {
             match letter {
                 ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '<' | '>' | ')' => break,
+                '@' if let Some((text, quote)) = self.here_text() => {
+                    let mut reader = Reader::new(&text, self.language);
+                    while quote == '"' && reader.at < reader.letters.len() {
+                        let is_start = reader.peek(0) == Some('$') && reader.peek(1) == Some('(');
+                        reader.at += if is_start { 2 } else { 1 };
+                        if is_start {
+                            inside.push(reader.until_closed());
+                        }
+                    }
+                    word.push_str(&text);
+                }
                 // PowerShell: `[Environment]::SetEnvironmentVariable(…)`.
                 '(' => {
                     self.at += 1;
@@ -1036,7 +1507,12 @@ impl Reader {
                         match letter {
                             '"' => break,
                             _ if letter == escape => {
-                                word.extend(self.peek(0));
+                                let next = self.peek(0);
+                                // Before any other letter it is only itself, as in "C:\code".
+                                let is_itself =
+                                    letter == '\\' && next.is_some_and(|c| !"$`\"\\\n".contains(c));
+                                word.extend(is_itself.then_some(letter));
+                                word.extend(next);
                                 self.at += 1;
                             }
                             '$' if self.peek(0) == Some('(') => {
@@ -1083,23 +1559,74 @@ impl Reader {
 
     /// The text up to the bracket that belongs to one that was just read.
     fn until_closed(&mut self) -> String {
+        const DEEPEST: usize = 30;
         let (mut open, mut quote) = (1, None);
         let start = self.at;
+        // In `$((1 << 2))` it isn't the start of a text.
+        let has_texts = self.language == Language::Shell && self.peek(0) != Some('(');
+        let mut ends = Vec::new();
+        self.open += 1;
         while let Some(letter) = self.peek(0) {
+            if quote.is_none() && letter == '@' && self.here_text().is_some() {
+                continue;
+            }
             self.at += 1;
             match (quote, letter) {
                 (Some(end), _) if letter == end => quote = None,
+                (Some('\''), _) => {}
+                (_, _) if letter == self.language.escape() => self.at += 1,
+                (Some(_), '$') if self.peek(0) == Some('(') && self.open < DEEPEST => {
+                    self.at += 1;
+                    self.until_closed();
+                }
                 (Some(_), _) => {}
+                (None, '<') if has_texts && self.peek(0) == Some('<') => {
+                    self.at += 1;
+                    let is_text = self.peek(0) == Some('<');
+                    while self.peek(0).is_some_and(|c| "<-~ ".contains(c)) {
+                        self.at += 1;
+                    }
+                    if !is_text && self.open < DEEPEST {
+                        ends.push(self.word().0);
+                    }
+                }
+                (None, '\n') => {
+                    for end in std::mem::take(&mut ends) {
+                        let at = self.at;
+                        if !self.has_open_text && !self.skip_text(&end) {
+                            self.has_open_text = true;
+                            self.at = at;
+                        }
+                    }
+                }
                 (None, '\'' | '"') => quote = Some(letter),
                 (None, '(') => open += 1,
                 (None, ')') => open -= 1,
                 _ => {}
             }
             if open == 0 {
+                self.open -= 1;
                 return self.letters[start..self.at - 1].iter().collect();
             }
         }
-        self.letters[start..].iter().collect()
+        self.open -= 1;
+        self.at = self.letters.len();
+        self.letters[start.min(self.at)..].iter().collect()
+    }
+
+    /// Goes on after the line that is only this word. Returns whether there is one.
+    fn skip_text(&mut self, end: &str) -> bool {
+        while self.at < self.letters.len() {
+            let rest = &self.letters[self.at..];
+            let length = rest.iter().position(|c| *c == '\n').unwrap_or(rest.len());
+            let line = &rest[..length];
+            let is_end = line.len() < 200 && line.iter().collect::<String>().trim() == end;
+            self.at = (self.at + length + 1).min(self.letters.len());
+            if is_end {
+                return true;
+            }
+        }
+        false
     }
 
     fn until_tick(&mut self) -> String {
@@ -1614,6 +2141,105 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_is_handed_on_does_not_hide_an_install() {
+        let about = |line: &str| {
+            let found = look_at(line, PowerShell, None);
+            (found.reach, found.about)
+        };
+        for line in [
+            "Start-Process winget -ArgumentList 'install x.demo' -Wait",
+            "Start-Process -Verb RunAs -FilePath winget -ArgumentList 'install', 'x.demo'",
+            "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -Command winget install x.demo'",
+        ] {
+            let expected = (Everything, "winget install x.demo".to_string());
+            assert_eq!(about(line), expected, "{line}");
+        }
+        check(
+            PowerShell,
+            Nothing,
+            &[
+                "Start-Process notepad",
+                "Start-Process",
+                "Start-Process \"C:\\my files\\x.txt\" -Verb Open",
+                "Start-Process npm -ArgumentList 'run dev' -NoNewWindow",
+                "start \"\" https://example.com",
+            ],
+        );
+    }
+
+    /// They have a receipt of their own, and two recordings at a time don't work.
+    #[test]
+    fn our_own_recordings_come_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = "whatgotin run --name x \"winget install x.demo\"\n";
+        std::fs::write(dir.path().join("own.sh"), line).unwrap();
+        std::fs::write(dir.path().join("Makefile"), format!("deps:\n\t{line}")).unwrap();
+        let around = Around {
+            folder: dir.path().to_path_buf(),
+            home: dir.path().join("home"),
+            script: None,
+        };
+        for (language, line) in [
+            (PowerShell, line),
+            (
+                PowerShell,
+                "powershell -Command \"whatgotin run winget install x.demo\"",
+            ),
+            (
+                PowerShell,
+                "Start-Process whatgotin -ArgumentList 'run winget install x.demo'",
+            ),
+            (Shell, "bash -c 'whatgotin run npm install -g x'"),
+            (Shell, "bash own.sh"),
+            (Shell, "make deps"),
+            (Shell, "bash own.sh && npm install -g y"),
+        ] {
+            let ours = look_at(line, language, Some(&around));
+            assert_eq!(ours.reach, Nothing, "{line}");
+            assert_eq!((ours.about.as_str(), ours.scripts.len()), ("", 0), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_version_that_is_wanted_is_still_an_install() {
+        check(
+            Shell,
+            Everything,
+            &[
+                "cargo install ripgrep --version 13.0.0",
+                "winget install x.demo --version 1.2.3 -e",
+                "dotnet tool install -g x --version 1.2.3",
+            ],
+        );
+        check(
+            Shell,
+            Nothing,
+            &["brew --version", "npm install -g --version"],
+        );
+    }
+
+    #[test]
+    fn what_comes_after_a_text_for_a_shell_does_not_hide_it() {
+        check(
+            Shell,
+            Everything,
+            &[
+                "sh -c 'npm install -g x' --help",
+                "bash -lc 'brew install jq' --version",
+            ],
+        );
+        check(
+            Shell,
+            Nothing,
+            &[
+                "bash install.sh --help",
+                "npm install -g x --dry-run",
+                "sh -c 'npm install -g x --help'",
+            ],
+        );
+    }
+
+    #[test]
     fn a_strange_line_does_no_harm() {
         let deep = "$(".repeat(5000);
         let quotes = "\"`$('".repeat(3000);
@@ -1638,6 +2264,14 @@ mod tests {
             "sudo",
             "timeout",
             "env A=1",
+            "@'",
+            "@\"\n$(",
+            "<#",
+            "$(cat <<EOF\n",
+            "}",
+            "esac; fi; }",
+            "function",
+            "case",
             &deep,
             &quotes,
         ] {
@@ -1645,6 +2279,65 @@ mod tests {
                 let start: String = line.chars().take(20).collect();
                 assert_eq!(look_at(line, language, None).reach, Nothing, "{start}");
             }
+        }
+
+        // Any mix of these must come to an end.
+        let parts = [
+            "@'",
+            "'@",
+            "@\"",
+            "\"@",
+            "\"",
+            "'",
+            "`",
+            "\\",
+            "$(",
+            "<(",
+            "(",
+            ")",
+            "{",
+            "}",
+            "<<EOF",
+            "EOF",
+            "<#",
+            "#>",
+            "#",
+            "|",
+            "&",
+            ";",
+            ">",
+            "\n",
+            "\n",
+            " ",
+            " ",
+            "if",
+            "fi",
+            "case",
+            "esac",
+            "function",
+            "x()",
+            "sh -c",
+            "eval",
+            "powershell -c",
+            "start",
+            "sudo",
+            "su -c",
+            "$1",
+            "é",
+            "whatgotin run",
+            "ufw",
+        ];
+        let mut number = 7_u64;
+        for _ in 0..1500 {
+            let mut line = String::new();
+            for _ in 0..30 {
+                number = number
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                line += parts[(number >> 33) as usize % parts.len()];
+            }
+            look_at(&line, Shell, None);
+            look_at(&line, PowerShell, None);
         }
     }
 }

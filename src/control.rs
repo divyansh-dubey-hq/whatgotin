@@ -662,10 +662,11 @@ const REMOTE_TOOLS: &[(&str, &[&str])] = &[
             "x11vnc",
         ],
     ),
+    ("xrdp", &["xrdp"]),
     ("Zoho Assist", &["zohoassist"]),
 ];
 
-fn remote_tool(name: &str) -> Option<&'static str> {
+pub fn remote_tool(name: &str) -> Option<&'static str> {
     // `com.demo.AnyDesk.Helper` has it in the middle.
     let parts = std::iter::once(name).chain(name.split('.'));
     let plain = |part: &str| -> String {

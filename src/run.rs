@@ -167,6 +167,7 @@ fn where_it_runs(cmd: &CommandLine, places: &Places) -> Ran {
     let around = Around {
         folder: folder.clone(),
         home: places.roots[0].clone(),
+        script: None,
     };
     let language = match cfg!(windows) {
         true => Language::PowerShell,

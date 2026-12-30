@@ -1,6 +1,7 @@
 //! The command line.
 use crate::advice;
 use crate::auto;
+use crate::block;
 use crate::changes::now_ms;
 use crate::control;
 use crate::hook;
@@ -162,6 +163,19 @@ enum Auto {
     },
     /// Take the hooks out again
     Off,
+    /// Stop a command before it runs, if it would hand over your computer. Off unless you turn it on
+    Block {
+        #[command(subcommand)]
+        what: Switch,
+    },
+}
+
+#[derive(Subcommand)]
+enum Switch {
+    /// Stop commands on a few clear signs, such as one that turns off the firewall
+    On,
+    /// Stop no commands. Asks first, in a terminal
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -293,16 +307,33 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Auto { what } => {
             let is_admin = this_computer().is_admin();
             match what {
-                None => print(&auto::status(&places, is_admin)?)?,
+                None => print(&auto::status(&places, is_admin, &store)?)?,
                 Some(Auto::On { yes }) => {
                     if !auto::turn_on(yes, &places, is_admin)? {
                         return Ok(ExitCode::FAILURE);
                     }
                 }
-                Some(Auto::Off) => print(match auto::turn_off(&places, is_admin)? {
-                    true => "Automatic receipts are off now. The ones you have stay.\n",
-                    false => "Automatic receipts are already off.\n",
-                })?,
+                Some(Auto::Off) => {
+                    if !block::may_turn_off(&store)? {
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    print(match auto::turn_off(&places, is_admin, &store)? {
+                        true => "Automatic receipts are off now. The ones you have stay.\n",
+                        false => "Automatic receipts are already off.\n",
+                    })?;
+                }
+                Some(Auto::Block { what: Switch::On }) => {
+                    auto::turn_on_block(&places, is_admin, &store)?;
+                }
+                Some(Auto::Block { what: Switch::Off }) => {
+                    if !block::may_turn_off(&store)? {
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    print(match block::turn_off(&store)? {
+                        true => "No command is stopped any more. Installs are still recorded.\n",
+                        false => "No command is stopped. That was off already.\n",
+                    })?;
+                }
             }
         }
         Command::Hook {

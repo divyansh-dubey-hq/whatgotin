@@ -7,6 +7,7 @@ pub mod trash;
 
 use crate::advice;
 use crate::auto;
+use crate::block;
 use crate::changes::{Changes, Snapshot, hash, look_into_keys, take};
 use crate::held;
 use crate::places::{APP, Places, is_inside, path_key, same_path};
@@ -105,6 +106,11 @@ pub fn remove(
         .filter(|step| matches!(step, Step::OfficialUninstaller { .. }))
         .collect();
     if ourselves::is_in(&first.steps, &places) {
+        block::check_someone_is_here(store)?;
+        // Without `--yes`, it asks about all of it anyway.
+        if yes && !block::may_turn_off(store)? {
+            return Ok(false);
+        }
         print(&report::receipts_left(others.len()))?;
         if auto::is_on(&places, is_admin) {
             print("This also turns off the automatic receipts in Claude Code.\n")?;
@@ -171,7 +177,7 @@ pub fn remove(
     let steps = &last.steps;
     let is_ours = ourselves::is_in(steps, &places);
     // First, because without the program every command of an agent would end with a message.
-    if is_ours && let Err(error) = auto::turn_off(&places, is_admin) {
+    if is_ours && let Err(error) = auto::turn_off(&places, is_admin, store) {
         let why = report::error(&error);
         eprintln!("{APP}: the hooks for Claude Code are still in its settings: {why}");
     }

@@ -1,6 +1,7 @@
 pub mod advice;
 pub mod auto;
 pub mod belongs;
+pub mod block;
 pub mod changes;
 pub mod cli;
 pub mod commands;

@@ -83,7 +83,7 @@ pub fn mark(store: &Store) -> String {
 }
 
 /// Whether an answer can come from a person. An agent has no terminal, and could send a "y" by itself.
-fn is_someone_here() -> bool {
+pub fn is_someone_here() -> bool {
     #[cfg(debug_assertions)]
     if std::env::var_os("ENGINE_TEST_ANSWERS").is_some() {
         return true;
