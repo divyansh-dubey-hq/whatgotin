@@ -1035,7 +1035,9 @@ fn adding_to_an_old_receipt_checks_what_is_in_it() {
     let update = pc.copier("update", &[("next.json", "system.json")]);
     assert_ok(&pc.tool(&["run", "--add-to", "demo", &update]));
     let show = pc.tool(&["show", "demo", "--full"]).out;
-    let (certain, unsure) = show.split_once("Unsure").expect(&show);
+    // What starts by itself now comes first, whoever has put it there. This is about the changes.
+    let (_, changes) = show.split_once("\nAdded\n").expect(&show);
+    let (certain, unsure) = changes.split_once("Unsure").expect(&show);
     assert!(certain.contains("service: demo"), "{show}");
     for other in meanwhile() {
         assert!(!certain.contains(&other.id), "{show}");
