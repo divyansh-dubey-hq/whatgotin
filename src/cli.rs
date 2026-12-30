@@ -116,7 +116,7 @@ enum Command {
         json: bool,
     },
     /// Look for signs that something could take control of this computer. Changes nothing. Returns 1 if
-    /// there are signs, and 2 if it couldn't look
+    /// there are signs, and 2 if there are none but it couldn't look at everything
     Check {
         /// Also list what starts by itself, as far as we know it, and who has signed it
         #[arg(long)]
@@ -182,8 +182,12 @@ pub fn main() -> ExitCode {
             Err(error) => {
                 let _ = error.print();
                 // Not 2, as is usual. For an agent that starts us as a hook, that means: don't let
-                // this command run.
-                return ExitCode::from(u8::from(error.use_stderr()));
+                // this command run. For `check`, 1 would mean that it has found something.
+                let is_check = std::env::args_os()
+                    .nth(1)
+                    .is_some_and(|word| word == "check");
+                let code = if is_check { 2 } else { 1 };
+                return ExitCode::from(if error.use_stderr() { code } else { 0 });
             }
         },
     };
@@ -283,7 +287,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     print(&report::summary(&trust::quiet(&receipt, &store), home))?;
                 }
                 Kept::Nothing => print("Nothing changed, so there is no receipt.\n")?,
-                Kept::Unclear(new) => print(&report::unclear(&new, home))?,
+                Kept::Unclear(new, starts) => print(&report::unclear(&new, &starts, home))?,
             }
         }
         Command::Auto { what } => {
@@ -384,7 +388,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Returns 1 if there is something to look at, and 2 if the look itself failed.
+/// Returns 1 if there is something to look at, and 2 if we found nothing but couldn't look at everything.
 fn check(full: bool, json: bool, places: &Places, store: &Store) -> ExitCode {
     let home = &places.roots[0];
     let trusted = Trusted::load(store).unwrap_or_else(|error| {
@@ -404,11 +408,15 @@ fn check(full: bool, json: bool, places: &Places, store: &Store) -> ExitCode {
             }))?,
             false => advice::check(&look, known.len(), home, full),
         })?;
-        Ok(look.signs.is_empty())
+        // No news is only good news if we could look.
+        Ok(match look.signs.is_empty() {
+            true if look.is_whole() => 0,
+            true => 2,
+            false => 1,
+        })
     });
     match shown {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("{APP}: {}", report::error(&error));
             ExitCode::from(2)

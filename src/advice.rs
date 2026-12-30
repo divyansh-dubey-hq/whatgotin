@@ -1,10 +1,11 @@
 //! What we say about signs that something could take control. Only what is so, and what you can do.
 //! Never that a program is bad, and never that all is well: we can't know either.
-use crate::control::{Kind, Look, Runs, Sign, Start, short_name};
+use crate::commands::Runs;
+use crate::control::{Kind, Look, Sign, Start, short_name};
 use crate::places::APP;
 use crate::report::{Row, clean, clean_line, count, cut_middle, kind_name, tilde};
 use crate::secrets::hide_in_file;
-use crate::system::{Signature, time_in_words};
+use crate::system::{ItemKind, Signature, time_in_words};
 use std::path::Path;
 
 /// This many signs in a summary, and then how many more there are.
@@ -53,7 +54,7 @@ fn parts(sign: &Sign, home: &Path) -> (String, String) {
             place(),
         ),
         Kind::Hidden => (
-            format!("{name} starts by itself, with an address or scrambled text instead of a file"),
+            format!("{name} starts by itself, with an address or scrambled text in its command"),
             place(),
         ),
         Kind::Disguised => (
@@ -120,6 +121,25 @@ pub fn rows(signs: &[Sign], trusted: usize, home: &Path) -> Vec<Row> {
     labels.zip(lines).collect()
 }
 
+/// What starts by itself since an install, and could be anything.
+pub fn unclear(names: &[String]) -> Option<String> {
+    const MOST: usize = 3;
+    let name = |name: &String| cut_middle(&clean_line(name), 40, 20);
+    let mut all: Vec<String> = names.iter().take(MOST).map(name).collect();
+    if let Some(more) = names.len().checked_sub(MOST).filter(|more| *more > 0) {
+        all.push(format!("and {more} more"));
+    }
+    let (start, run) = match names.len() {
+        0 => return None,
+        1 => ("starts by itself", "it runs"),
+        _ => ("start by themselves", "they run"),
+    };
+    Some(format!(
+        "{} {start} now. Couldn't tell what {run}, or who has signed that",
+        all.join(", ")
+    ))
+}
+
 /// All of them, each with what is known about it.
 pub fn all(signs: &[Sign], home: &Path) -> Vec<String> {
     let lines = |sign: &Sign| {
@@ -174,6 +194,9 @@ pub fn not_seen(look: &Look, home: &Path) -> Vec<String> {
         let what = what.replace("file or folders", "files or folders");
         all.push(format!("{what} that can't be opened"));
     }
+    if !look.knows_tasks {
+        all.push("what the scheduled tasks run".into());
+    }
     if !look.knows_defender {
         all.push(DEFENDER.into());
     }
@@ -187,7 +210,11 @@ pub fn not_seen(look: &Look, home: &Path) -> Vec<String> {
 pub fn check(look: &Look, known: usize, home: &Path, full: bool) -> String {
     let (mut text, signs) = (String::new(), &look.signs);
     if signs.is_empty() {
-        text += "No signs found that something could take control of this computer.\n";
+        text += "No signs found that something could take control of this computer";
+        text += match look.is_whole() {
+            true => ".\n",
+            false => ", but we couldn't look at everything.\n",
+        };
     } else {
         let what = if signs.len() == 1 { "sign" } else { "signs" };
         text += &format!(
@@ -222,8 +249,12 @@ pub fn check(look: &Look, known: usize, home: &Path, full: bool) -> String {
             text += &format!("  {line}\n");
         }
     }
+    let accounts = match look.unread.contains(&ItemKind::Account) {
+        true => "",
+        false => " accounts,",
+    };
     let mut read = format!(
-        "{} that can start by themselves, accounts, SSH keys, programs",
+        "{} that can start by themselves,{accounts} SSH keys, programs",
         count(look.starts.len(), "thing")
     );
     if look.knows_defender && cfg!(windows) {

@@ -36,7 +36,7 @@ pub struct Snapshot {
     pub ssh: ssh::Files,
     /// All that is in some of the registry keys, however deep. `system` has only the upper ones.
     pub keys_inside: KeysInside,
-    /// What the scheduled tasks run. This has a part of its own in the file, because older versions
+    /// What the scheduled tasks run, and some services. This has a part of its own in the file, because older versions
     /// didn't write it down.
     #[serde(skip)]
     pub tasks: Commands,
@@ -213,16 +213,19 @@ pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow
         }
     }
     files.unreadable.sort();
+    let state = state?;
+    let mut tasks = tasks.unwrap_or_default();
+    tasks.extend(system.commands_of_services(&state));
     Ok(Snapshot {
         taken_ms,
         admin,
         files,
-        system: state?,
+        system: state,
         settings,
         unread,
         ssh: ssh::look(places, admin),
         keys_inside: KeysInside::new(),
-        tasks: tasks.unwrap_or_default(),
+        tasks,
     })
 }
 

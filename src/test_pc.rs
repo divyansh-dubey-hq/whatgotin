@@ -75,6 +75,7 @@ impl Pc {
             recordings: Vec::new(),
             ran: Vec::new(),
             signs: Vec::new(),
+            unclear: Vec::new(),
             trusted: 0,
             changes,
         }

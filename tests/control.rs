@@ -1,7 +1,7 @@
 //! Signs that something could take control: on the receipt, in `check`, and gone after `trust`.
 mod common;
 use common::{Pc, said};
-use engine::system::{FakeSystem, ItemKind, Protection, SystemItem, SystemState};
+use engine::system::{FakeSystem, ItemKind, Protection, System, SystemItem, SystemState};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -66,6 +66,13 @@ fn a_receipt_names_what_could_take_control_until_you_trust_it() {
     assert!(check.out.contains("signed by AnyDesk"), "{}", check.out);
     assert!(check.out.contains("Disconnect"), "{}", check.out);
 
+    // It often has several files, and is in the list of the system too. One answer is enough for all.
+    pc.write("home/.anydesk/AnyDesk_service.exe", "x");
+    let mut state = system(&pc).read().unwrap();
+    state
+        .items
+        .insert(item(ItemKind::Package, "apt:anydesk", ""));
+    system(&pc).write(&state).unwrap();
     let no = pc.answer(&["trust", "anydesk"], "n\n");
     assert_eq!((no.code, found(&pc)["trusted"].clone()), (1, json!(0)));
     let yes = pc.answer(&["trust", "AnyDesk"], "y\n");
@@ -73,7 +80,11 @@ fn a_receipt_names_what_could_take_control_until_you_trust_it() {
     let check = pc.tool(&["check"]);
     assert_eq!(check.code, 0, "{}", check.out);
     assert!(check.out.contains("No signs found"), "{}", check.out);
-    assert!(check.out.contains("1 sign that you trust"), "{}", check.out);
+    assert!(
+        check.out.contains("2 signs that you trust"),
+        "{}",
+        check.out
+    );
     let show = pc.tool(&["show", "demo"]).out;
     assert!(!show.contains("AnyDesk can"), "{show}");
     assert!(show.contains("1 sign that you trust"), "{show}");
@@ -107,8 +118,75 @@ fn a_whole_receipt_can_be_trusted_by_its_name() {
     assert!(run.err.contains("nobody has signed it"), "{}", run.err);
     assert_eq!(pc.answer(&["trust", "demo"], "y\n").code, 0);
     assert_eq!(pc.tool(&["check"]).code, 0);
+    let program = pc.read("home/.tool/tool.exe");
     pc.write("home/.tool/tool.exe", "another program");
     assert_eq!(pc.tool(&["check"]).code, 1);
+    pc.write("home/.tool/tool.exe", &program);
+    assert_eq!(pc.tool(&["check"]).code, 0);
+    let undo = pc.tool(&["trust", "demo", "--undo"]);
+    assert!(
+        undo.out.contains("tool.exe starts by itself"),
+        "{}",
+        undo.out
+    );
+    assert_eq!(pc.tool(&["check"]).code, 1);
+}
+
+/// Only the first signs are shown, so a worse one from a later install must not be at the end.
+#[test]
+fn what_matters_most_comes_first_after_a_second_install() {
+    let pc = Pc::new();
+    let names: Vec<String> = (0..4).map(|at| format!("tool{at}")).collect();
+    for name in &names {
+        let install = installer(&pc, name, None);
+        let how = if name == "tool0" {
+            "--name"
+        } else {
+            "--add-to"
+        };
+        let run = pc.tool(&["run", how, "demo", &install]);
+        assert_eq!(run.code, 0, "{}", run.err);
+    }
+    let install = installer(&pc, "anydesk", Some("AnyDesk Software GmbH"));
+    let run = pc.tool(&["run", "--add-to", "demo", &install]);
+    assert!(
+        run.err.contains("Check     AnyDesk can control"),
+        "{}",
+        run.err
+    );
+    assert!(run.err.contains("more signs"), "{}", run.err);
+}
+
+/// If it could be anything, the receipt has to say that.
+#[test]
+fn a_receipt_names_what_we_could_not_judge() {
+    let pc = Pc::new();
+    let service = |name: &str| item(ItemKind::Service, name, r"\\server\share\x.exe");
+    let state = |names: &[&str]| SystemState {
+        items: names.iter().map(|name| service(name)).collect(),
+        ..SystemState::default()
+    };
+    let note = "far starts by itself now. Couldn't tell what it runs";
+    assert_eq!(pc.tool(&["start", "--name", "demo"]).code, 0);
+    system(&pc).write(&state(&["far"])).unwrap();
+    let stop = pc.tool(&["stop"]);
+    assert!(stop.out.contains(note), "{}{}", stop.out, stop.err);
+}
+
+#[test]
+fn defender_can_be_named_and_an_empty_name_is_nothing() {
+    let pc = Pc::new();
+    let off = Protection::TurnedOff("2026-12-30T07:35:03.1510298Z".into());
+    let all = [Protection::LeavesOut("C:/x".into()), off];
+    system(&pc).set_protection(Some(&all)).unwrap();
+    assert_eq!(pc.tool(&["check"]).code, 1);
+    for nothing in [".exe", " "] {
+        let trust = pc.answer(&["trust", nothing], "y\n");
+        assert!(trust.err.contains("no sign called"), "{}", trust.err);
+    }
+    let trust = pc.answer(&["trust", "Microsoft Defender"], "y\n");
+    assert_eq!(trust.code, 0, "{}", trust.err);
+    assert_eq!(pc.tool(&["check"]).code, 0);
 }
 
 #[test]
@@ -141,9 +219,27 @@ fn nothing_is_called_safe() {
     system(&pc).set_protection(None).unwrap();
     let blind = pc.tool(&["check"]);
     assert!(blind.out.contains(cannot), "{}", blind.out);
+    // To find nothing is only good news for those who could look.
+    assert_eq!(blind.code, 2);
+    let but = "this computer, but we couldn't look at everything.";
+    assert!(blind.out.contains(but), "{}", blind.out);
     let blind = &found(&pc)["not_looked_at"][0];
     assert_eq!(*blind, json!("what Microsoft Defender has found"));
     system(&pc).set_protection(Some(&[])).unwrap();
+    assert_eq!(pc.tool(&["check"]).code, 0);
+    system(&pc).hide_tasks().unwrap();
+    let blind = pc.tool(&["check"]);
+    assert_eq!(blind.code, 2);
+    let cannot = "Couldn't look at: what the scheduled tasks run";
+    assert!(blind.out.contains(cannot), "{}", blind.out);
+    let mut closed = SystemState::default();
+    closed.unread.insert(ItemKind::Account);
+    system(&pc).write(&closed).unwrap();
+    let blind = pc.tool(&["check"]).out;
+    assert!(!blind.contains(" accounts, SSH keys"), "{blind}");
+    // For scripts, 1 would mean that there are signs.
+    assert_eq!(pc.tool(&["check", "--ful"]).code, 2);
+    assert_eq!(pc.tool(&["list", "--ful"]).code, 1);
     for word in ["safe", "protected", "clean", "secure"] {
         assert!(!check.out.to_lowercase().contains(word), "{}", check.out);
     }
@@ -233,9 +329,12 @@ fn an_installer_cannot_trust_itself() {
     let quiet = pc.tool(&["show", "first"]).out;
     assert!(quiet.contains("Not shown 1 sign that you trust"), "{quiet}");
 
-    let pc = Pc::new();
+    // The same install once more, and nobody trusts it now.
+    let remove = pc.tool(&["remove", "first", "--yes"]);
+    assert_eq!(remove.code, 0, "{}{}", remove.out, remove.err);
+    fs::remove_file(pc.path("data/trusted.json")).unwrap();
+    system(&pc).write(&SystemState::default()).unwrap();
     let install = installer(&pc, "tool", None);
-    let list = list.replace(&json!(pc.path("x").parent()).to_string(), "");
     pc.write("list", &list);
     let copy = pc.copier("copy", &[("list", "data/trusted.json")]);
     let copy = fs::read_to_string(copy).unwrap();
@@ -246,6 +345,10 @@ fn an_installer_cannot_trust_itself() {
     let run = pc.tool(&["run", "--name", "second", &install]);
     let changed = "The list of what you trust was changed during this install";
     assert!(run.err.contains(changed), "{}", run.err);
+    // Without that, the sign would be hidden.
+    let trusted = fs::read_to_string(pc.path("data/trusted.json")).unwrap();
+    assert!(trusted.contains("tool.exe"), "{trusted}");
+    assert_eq!(pc.tool(&["check"]).code, 0);
     assert!(run.err.contains("nobody has signed it"), "{}", run.err);
     pc.answer(&["trust", "second"], "y\n");
     let show = pc.tool(&["show", "second"]).out;
@@ -255,6 +358,47 @@ fn an_installer_cannot_trust_itself() {
     );
 }
 
+/// What Claude Code sends us before and after a command.
+fn send(pc: &Pc, command: &str, event: &str) -> common::Said {
+    let text = json!({
+        "session_id": "s1",
+        "prompt_id": "p1",
+        "cwd": pc.path("home/code/jobs"),
+        "hook_event_name": event,
+        "tool_name": "Bash",
+        "tool_input": { "command": command },
+        "tool_use_id": "t1",
+    });
+    let mut hook = pc.command(&["hook", "claude"]);
+    let mut running = hook.stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut input = running.stdin.take().unwrap();
+    input.write_all(text.to_string().as_bytes()).unwrap();
+    drop(input);
+    said(running.wait_with_output().unwrap())
+}
+
+/// Whoever has the other half of it can sign in from anywhere.
+#[test]
+fn an_agent_is_told_to_stop_for_a_new_key_too() {
+    for (file, is_key) in [("authorized_keys", true), ("known_hosts", false)] {
+        let pc = Pc::new();
+        pc.write("home/code/jobs/.git", "x");
+        send(&pc, "brew install gadget", "PreToolUse");
+        let key = "AAAAC3NzaC1lZDI1NTE5".repeat(4);
+        pc.write(
+            &format!("home/.ssh/{file}"),
+            &format!("ssh-ed25519 {key} a@b\n"),
+        );
+        pc.write("home/.gadget/x", "x");
+        let after = send(&pc, "brew install gadget", "PostToolUse");
+        let after: Value = serde_json::from_str(&after.out).unwrap();
+        let told = after["hookSpecificOutput"]["additionalContext"].as_str();
+        let told = told.unwrap();
+        assert_eq!(told.contains("Tell the user about that"), is_key, "{told}");
+        assert!(!told.contains("a@b"), "{told}");
+    }
+}
+
 #[test]
 fn an_agent_is_named_with_its_script_and_told_to_stop() {
     let pc = Pc::new();
@@ -262,23 +406,7 @@ fn an_agent_is_named_with_its_script_and_told_to_stop() {
     pc.write("home/code/jobs/.git", "x");
     let script = "echo x\nbrew install gadget\n";
     pc.write("home/code/jobs/setup.sh", script);
-    let send = |event: &str| {
-        let text = json!({
-            "session_id": "s1",
-            "prompt_id": "p1",
-            "cwd": pc.path("home/code/jobs"),
-            "hook_event_name": event,
-            "tool_name": "Bash",
-            "tool_input": { "command": "bash setup.sh" },
-            "tool_use_id": "t1",
-        });
-        let mut hook = pc.command(&["hook", "claude"]);
-        let mut running = hook.stdin(std::process::Stdio::piped()).spawn().unwrap();
-        let mut input = running.stdin.take().unwrap();
-        input.write_all(text.to_string().as_bytes()).unwrap();
-        drop(input);
-        said(running.wait_with_output().unwrap())
-    };
+    let send = |event: &str| send(&pc, "bash setup.sh", event);
     let before = send("PreToolUse");
     assert_eq!((before.out.as_str(), before.err.as_str()), ("", ""));
     let shell = if cfg!(windows) { "cmd" } else { "sh" };

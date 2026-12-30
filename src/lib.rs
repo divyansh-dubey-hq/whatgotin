@@ -3,6 +3,7 @@ pub mod auto;
 pub mod belongs;
 pub mod changes;
 pub mod cli;
+pub mod commands;
 pub mod control;
 pub mod downloads;
 pub mod drives;

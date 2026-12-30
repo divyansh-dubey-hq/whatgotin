@@ -242,10 +242,13 @@ Some installs bring a program that lets someone else use your computer. So a rec
 These are the signs that it knows:
 
 - a program made to control a computer from somewhere else, such as AnyDesk, TeamViewer or ScreenConnect
-- something that starts by itself, and runs a command with a web address or scrambled text instead of a file
+- something that starts by itself, with a web address or scrambled text in its command
 - a new account, or a new SSH key that can sign in
 - on Windows: something that starts by itself without a valid signature, a program that is only named like a part of
   Windows, and what Microsoft Defender has found, was told to leave out, or that it was turned off
+
+A receipt also has these signs if something that was there before runs another program now. If something new starts by
+itself and `whatgotin` can't tell what it runs, the receipt says that too.
 
 **`whatgotin check`** looks for the same signs on your computer without an install, also for those from before you had
 `whatgotin`. It takes a few seconds and changes nothing. It tells you what to do if you don't know something, and what
@@ -286,8 +289,8 @@ The saved record of an install is called a receipt.
   With `--yes` or `-y` it doesn't ask, and still keeps anything that may be yours, also new folders
   [elsewhere](#the-rest-of-your-drives).
 - **`whatgotin check`** looks for signs that something [could take control](#could-it-take-control) of your computer.
-  With `--full` it also lists what starts by itself. For scripts: it returns 1 if there are signs, and 2 if it
-  couldn't look.
+  With `--full` it also lists what starts by itself. For scripts: it returns 1 if there are signs, 2 if there are none
+  but it couldn't look at everything, and 0 if there are none.
 - **`whatgotin trust <name>`** doesn't show a sign again that you know. The name can also be that of a receipt.
 - **`whatgotin forget <name>`** deletes the record and backups of an install that you have removed.
   Without a name, it deletes all of those. This is for good, so it asks first. On macOS and Linux it

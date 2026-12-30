@@ -26,9 +26,11 @@ struct Saved {
     protection: Vec<Protection>,
     #[serde(default)]
     hides_protection: bool,
-    /// What the scheduled tasks run. `None` if nobody can find out.
+    /// What the scheduled tasks run.
     #[serde(default)]
-    tasks: Option<Commands>,
+    tasks: Commands,
+    #[serde(default)]
+    hides_tasks: bool,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -94,7 +96,14 @@ impl FakeSystem {
             let commands = all.entry(name.to_string()).or_default();
             commands.insert(command.to_string());
         }
-        saved.tasks = Some(all);
+        saved.tasks = all;
+        self.save(&saved)
+    }
+
+    /// Nobody can find out what they run.
+    pub fn hide_tasks(&self) -> anyhow::Result<()> {
+        let mut saved = self.load()?;
+        saved.hides_tasks = true;
         self.save(&saved)
     }
 
@@ -220,7 +229,8 @@ impl System for FakeSystem {
     }
 
     fn commands_of_tasks(&self) -> Option<Commands> {
-        self.load().ok()?.tasks
+        let saved = self.load().ok()?;
+        (!saved.hides_tasks).then_some(saved.tasks)
     }
 
     fn you(&self) -> Vec<String> {

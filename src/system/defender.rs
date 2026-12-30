@@ -112,7 +112,8 @@ fn place_of(path: &str) -> String {
 fn program_of(command: &str) -> Option<String> {
     let (program, _) = split_command(command);
     // Without quotes, the first `.exe` can be a part of what the program was told.
-    let is_one = program.rfind(':').is_none_or(|at| at == 1) && !program.contains(" -");
+    let is_one = program.rfind(':').is_none_or(|at| at == 1)
+        && [" -", " /"].iter().all(|option| !program.contains(option));
     let name = program.rsplit(['/', '\\']).next()?.trim();
     let is_plain = |letter: char| letter.is_alphanumeric() || " ._-+()".contains(letter);
     let is_name = !name.is_empty() && name.chars().count() <= 40 && name.chars().all(is_plain);
@@ -333,6 +334,7 @@ mod tests {
             "run it with C:/a.exe",
             r"C:\tools\run C:\a.exe",
             r"C:\tools\run -x \a.exe",
+            r"C:\tools\run /x start a.exe",
             "$(x) y",
             &long,
         ] {

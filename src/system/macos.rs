@@ -61,6 +61,10 @@ impl System for RealSystem {
                 unread.insert(ItemKind::Startup);
                 continue;
             };
+            // The Finder leaves one of those in many folders.
+            let files = files
+                .into_iter()
+                .filter(|file| !file.ends_with(".DS_Store"));
             for file in files {
                 add(ItemKind::Startup, file.to_string_lossy().into_owned());
             }
@@ -80,8 +84,14 @@ impl System for RealSystem {
         }
         match (ask("user", &[]), ask("group", &["-a", "name", "admin"])) {
             (Some(list), Some(group)) => {
-                let members = group.lines().find_map(|line| line.strip_prefix("users: "));
-                let admins: Vec<&str> = members.unwrap_or_default().split_whitespace().collect();
+                let value = |start: &str| group.lines().find_map(|line| line.strip_prefix(start));
+                let admins = accounts::Admins {
+                    names: value("users: ")
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .collect(),
+                    groups: value("gid: ").map(str::trim).into_iter().collect(),
+                };
                 state.items.extend(accounts::in_list(&list, &admins, 500));
             }
             _ => {

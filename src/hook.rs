@@ -8,6 +8,7 @@ use crate::report;
 use crate::run::Kept;
 use crate::scripts::Around;
 use crate::secrets::without_passwords;
+use crate::ssh;
 use crate::system::System;
 use crate::trust;
 use serde::Deserialize;
@@ -173,8 +174,8 @@ fn about(kept: &Kept, event: &str, places: &Places, store: &Store) -> Option<Val
     let receipt = match kept {
         Kept::Receipt(receipt) => receipt,
         Kept::Nothing => return None,
-        Kept::Unclear(new) => {
-            let text = report::unclear(new, &places.roots[0]);
+        Kept::Unclear(new, starts) => {
+            let text = report::unclear(new, starts, &places.roots[0]);
             return Some(json!({ "systemMessage": format!("{APP}: {}", text.trim_end()) }));
         }
     };
@@ -185,7 +186,13 @@ fn about(kept: &Kept, event: &str, places: &Places, store: &Store) -> Option<Val
     // Elsewhere it isn't expected, or would make Claude go on working.
     if event.starts_with("PostToolUse") {
         let name = &receipt.name;
-        let warning = match receipt.signs.is_empty() {
+        // The summary has a part of its own for these.
+        let mut keys = receipt.changes.ssh.files.iter();
+        let has_key = keys.any(|file| {
+            let new = file.new_in_it();
+            ssh::is_for_sign_in(&file.path) && (new.unread || new.others + new.keys.len() > 0)
+        });
+        let warning = match receipt.signs.is_empty() && !has_key {
             true => "",
             false => {
                 " The receipt has signs in it that something could take control of this computer. Tell \

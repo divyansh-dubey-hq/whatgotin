@@ -7,6 +7,7 @@
 - **Could it take control?** A receipt starts with signs that something in the install could take control of your
   computer: a program for remote control, something unsigned or scrambled that starts by itself, a new account or SSH
   key, and what Microsoft Defender has found or was told to leave out.
+  It looks at every part of a command, and says so if it can't tell what something new runs.
 - `check` looks for the same signs without an install. It says what to do, and what it couldn't look at.
 - `trust` doesn't show a sign again that you know. It asks first, and only in a terminal.
 - A receipt says who ran the install, in which folder, and from which script.

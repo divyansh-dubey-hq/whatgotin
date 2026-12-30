@@ -86,15 +86,14 @@ impl System for RealSystem {
                 add(ItemKind::Package, format!("{prefix}:{name}"));
             }
         }
-        match std::fs::read("/etc/passwd") {
-            Ok(list) => {
-                let groups = std::fs::read("/etc/group").unwrap_or_default();
+        match ["/etc/passwd", "/etc/group"].map(std::fs::read) {
+            [Ok(list), Ok(groups)] => {
                 let groups = String::from_utf8_lossy(&groups);
-                let admins = accounts::members(&groups, &["admin", "sudo", "wheel"]);
+                let admins = accounts::admins(&groups, &["admin", "sudo", "wheel"]);
                 let list = String::from_utf8_lossy(&list);
                 state.items.extend(accounts::in_list(&list, &admins, 1000));
             }
-            Err(_) => {
+            _ => {
                 state.unread.insert(ItemKind::Account);
             }
         }

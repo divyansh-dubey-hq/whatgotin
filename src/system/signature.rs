@@ -31,8 +31,8 @@ pub fn of(path: &Path) -> Signature {
     let Ok(file) = File::open(path) else {
         return Signature::Unknown;
     };
-    // No program can be longer than this, and reading it would take minutes.
-    if !file.metadata().is_ok_and(|data| data.len() < 1 << 32) {
+    // Hardly any program is longer than this, and reading it would take too long.
+    if !file.metadata().is_ok_and(|data| data.len() <= 1 << 30) {
         return Signature::Unknown;
     }
     let name = wide(path.as_os_str());

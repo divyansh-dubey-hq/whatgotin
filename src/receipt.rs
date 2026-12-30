@@ -37,6 +37,9 @@ pub struct Receipt {
     /// What could take control of this computer and wasn't there before. Missing in older receipts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signs: Vec<Sign>,
+    /// What starts by itself since then, if we couldn't tell what it runs. Missing in older receipts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unclear: Vec<String>,
     /// How many more there are that you trust. Only for showing it.
     #[serde(skip)]
     pub trusted: usize,
@@ -432,6 +435,7 @@ mod tests {
             recordings: vec![u64::MAX],
             ran: Vec::new(),
             signs: Vec::new(),
+            unclear: Vec::new(),
             trusted: 0,
             changes: Changes {
                 added: vec![AddedTree {

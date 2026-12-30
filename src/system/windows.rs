@@ -227,12 +227,20 @@ impl System for RealSystem {
     }
 
     fn commands_of_tasks(&self) -> Option<Commands> {
-        let done = Command::new(system_program("schtasks"))
-            .args(["/query", "/xml"])
-            .output()
-            .ok()
-            .filter(|done| done.status.success())?;
-        Some(commands_in(&console_text(&done.stdout), part_of_a_program))
+        Some(commands_in(
+            &ask_for_tasks("/xml", "").ok()?,
+            parts_of_a_program,
+        ))
+    }
+
+    fn commands_of_services(&self, state: &SystemState) -> Commands {
+        let items = state.items.iter();
+        let services = items.filter(|item| item.kind == ItemKind::Service);
+        let commands = services.filter_map(|service| {
+            let command = behind_a_service(service)?;
+            Some((service.id.clone(), BTreeSet::from([command])))
+        });
+        commands.collect()
     }
 
     fn you(&self) -> Vec<String> {
@@ -247,11 +255,6 @@ impl System for RealSystem {
 
     fn starts(&self, state: &SystemState, tasks: &Commands) -> Vec<SystemItem> {
         let mut all = with_commands(state, tasks);
-        for service in all.iter_mut().filter(|one| one.kind == ItemKind::Service) {
-            if let Some(command) = behind_a_service(service) {
-                service.value = command;
-            }
-        }
         all.extend(
             startup_folders()
                 .iter()
@@ -450,12 +453,22 @@ fn values(id: &str) -> io::Result<Vec<(String, String)>> {
     let Some(key) = look(id)? else {
         return Ok(Vec::new());
     };
-    let text = |v| String::from_reg_value(&v).unwrap_or_default();
+    let text = |v| until_zero(String::from_reg_value(&v).unwrap_or_default());
     let all = key.enum_values().map(|found| {
         let (name, value) = found?;
         Ok((name, text(value)))
     });
     all.collect()
+}
+
+/// Windows reads no further. Something else after it would only be there for us.
+fn until_zero(mut text: String) -> String {
+    text.truncate(text.find('\0').unwrap_or(text.len()));
+    text
+}
+
+fn text_in(key: &RegKey, name: &str) -> Option<String> {
+    key.get_value(name).ok().map(until_zero)
 }
 
 fn read_services(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
@@ -472,7 +485,7 @@ fn read_services(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
         };
         let kind: u32 = key.get_value("Type").unwrap_or(PER_SIGN_IN);
         if kind & PER_SIGN_IN == 0 {
-            let path = key.get_value("ImagePath").unwrap_or_default();
+            let path = text_in(&key, "ImagePath").unwrap_or_default();
             items.insert(item(ItemKind::Service, name, path));
         }
     }
@@ -550,13 +563,7 @@ fn read_keys(base: &str, items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
 
 fn read_tasks(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
     // The registry copy of this list is only readable with admin rights.
-    let done = Command::new(system_program("schtasks"))
-        .args(["/query", "/fo", "csv", "/nh"])
-        .output()?;
-    if !done.status.success() {
-        return Err(io::Error::other("schtasks failed"));
-    }
-    for line in console_text(&done.stdout).lines() {
+    for line in ask_for_tasks("/fo csv /nh", "")?.lines() {
         if let Some((name, _)) = line.strip_prefix('"').and_then(|l| l.split_once('"'))
             && name.starts_with('\\')
         {
@@ -564,6 +571,28 @@ fn read_tasks(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// This program writes in the alphabet of its window, and most of those lack many letters. So it gets a
+/// window of its own, which nobody sees, with an alphabet that has them all. `!TASK!` in `how` stands for
+/// `name`. Anyone can choose that one, and `cmd` only fills it in after it has read the whole line.
+fn ask_for_tasks(how: &str, name: &str) -> io::Result<String> {
+    const NO_WINDOW: u32 = 0x0800_0000;
+    const ALL_LETTERS: u32 = 65001;
+    let folder = system_folder();
+    let folder = folder.display();
+    let command = format!(
+        "/d /v:on /c \"\"{folder}\\chcp.com\" {ALL_LETTERS} >nul && \"{folder}\\schtasks.exe\" /query {how}\""
+    );
+    let done = Command::new(system_program("cmd"))
+        .raw_arg(command)
+        .env("TASK", name)
+        .creation_flags(NO_WINDOW)
+        .output()?;
+    match done.status.success() {
+        true => Ok(console_text(&done.stdout)),
+        false => Err(io::Error::other("schtasks failed")),
+    }
 }
 
 /// Programs for the console write in its own old alphabet, except for some that write UTF-8.
@@ -590,23 +619,37 @@ fn console_text(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&letters[..usize::try_from(count).unwrap_or_default()])
 }
 
-/// The program behind a number such as `{0F87369F-...}`. Yours come before those for everyone.
-fn part_of_a_program(number: &str) -> Option<String> {
+/// The programs behind a number such as `{0F87369F-...}`. Yours come before those for everyone, but not for
+/// a task with admin rights. So all of them count.
+fn parts_of_a_program(number: &str) -> Vec<String> {
     let bases = [r"HKCU\Software\Classes", r"HKLM\Software\Classes"];
-    let mut keys = bases.iter().flat_map(|base| {
+    let keys = bases.iter().flat_map(|base| {
         ["InprocServer32", "LocalServer32"].map(|kind| format!(r"{base}\CLSID\{number}\{kind}"))
     });
-    keys.find_map(|key| {
-        let command: String = look(&key).ok()??.get_value("").ok()?;
+    let command = |id: String| {
+        let key = look(&id).ok()??;
+        let command = text_in(&key, "")?;
         let command = command.trim();
-        // A library is only its path, without quotes.
-        let is_library = key.ends_with("InprocServer32");
-        let command = match is_library && !command.starts_with('"') {
-            true => format!("\"{command}\""),
-            false => command.into(),
+        if command.is_empty() {
+            return None;
+        }
+        if !id.ends_with("InprocServer32") {
+            return Some(command.into());
+        }
+        // A library is only its path, without quotes. These two are of Windows, and load another one.
+        let path = command.trim_matches('"');
+        let name = Path::new(path).file_stem().unwrap_or_default();
+        let path = match name.to_ascii_lowercase().to_str() {
+            Some("mscoree") => text_in(&key, "CodeBase")?.replace('/', "\\"),
+            Some("scrobj") => return None,
+            _ => path.into(),
         };
-        (command.len() > 2).then_some(command)
-    })
+        let path = path.strip_prefix(r"file:\\\").unwrap_or(&path);
+        Some(format!("\"{path}\""))
+    };
+    let keys = keys.filter(|id| look(id).is_ok_and(|key| key.is_some()));
+    keys.map(|id| command(id).unwrap_or(UNKNOWN.into()))
+        .collect()
 }
 
 /// Many services are a library that one program of Windows runs, and a driver may have no path at all.
@@ -633,60 +676,91 @@ fn behind_a_service(service: &SystemItem) -> Option<String> {
         format!(r"{SERVICES}\{name}"),
     ];
     let library = keys.iter().find_map(|key| {
-        let library: String = look(key).ok()??.get_value("ServiceDll").ok()?;
+        let library = text_in(&look(key).ok()??, "ServiceDll")?;
         Some(format!("\"{}\"", library.trim().trim_matches('"')))
     });
     // Its signature is that of Windows, whatever it runs.
     Some(library.unwrap_or(UNKNOWN.into()))
 }
 
-/// Windows opens everything in these when you sign in.
+/// Windows opens everything in these when you sign in. They can be moved to another place.
 fn startup_folders() -> Vec<PathBuf> {
+    const PLACES: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
     const BELOW: &str = r"Microsoft\Windows\Start Menu\Programs\Startup";
     let [for_all, ..] = program_folders();
-    let folders = dirs::config_dir().into_iter().chain([for_all]);
-    folders.map(|folder| folder.join(BELOW)).collect()
+    let folder = |hive: &str, name: &str, usual: Option<PathBuf>| {
+        let key = look(&format!(r"{hive}\{PLACES}")).ok().flatten();
+        let moved = key.and_then(|key| text_in(&key, name));
+        let moved = moved.map(|folder| PathBuf::from(expand(&folder)));
+        let moved = moved.filter(|folder| folder.is_absolute());
+        moved.or(usual.map(|folder| folder.join(BELOW)))
+    };
+    let yours = folder("HKCU", "Startup", dirs::config_dir());
+    let for_all = folder("HKLM", "Common Startup", Some(for_all));
+    yours.into_iter().chain(for_all).collect()
 }
 
 fn files_that_start(folder: &Path) -> Vec<SystemItem> {
-    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let files = files.map(|file| file.path()).filter(|path| {
+    let start = |path: &Path, command: String| {
+        let id = path.to_string_lossy().into_owned();
+        item(ItemKind::Startup, id, command)
+    };
+    let files = std::fs::read_dir(folder).and_then(|files| files.collect::<io::Result<Vec<_>>>());
+    let files = match files {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Vec::new(),
+        // We can't tell what is in there.
+        Err(_) => return vec![start(folder, UNKNOWN.into())],
+        Ok(files) => files.into_iter().map(|file| file.path()),
+    };
+    let files = files.filter(|path| {
         let name = path.file_name().unwrap_or_default();
         !name.eq_ignore_ascii_case("desktop.ini")
     });
-    let start = |path: PathBuf| {
-        let id = path.to_string_lossy().into_owned();
+    let all = files.flat_map(|path| {
         let is_link = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-        let command = match is_link {
-            true => where_it_leads(&path).unwrap_or_default(),
-            false => format!("\"{id}\""),
+        let commands = match is_link {
+            true => where_it_leads(&path).unwrap_or(vec![UNKNOWN.into()]),
+            false => vec![format!("\"{}\"", path.display())],
         };
-        item(ItemKind::Startup, id, command)
-    };
-    files.map(start).collect()
+        let commands = commands.into_iter();
+        commands
+            .map(|command| start(&path, command))
+            .collect::<Vec<_>>()
+    });
+    all.collect()
 }
 
-/// The command behind a link such as `Demo.lnk`.
-fn where_it_leads(link: &Path) -> windows::core::Result<String> {
+/// The command behind a link such as `Demo.lnk`. A link can say in two ways where it leads. If they aren't
+/// the same, there is no telling which one Windows takes.
+fn where_it_leads(link: &Path) -> windows::core::Result<Vec<String>> {
     let name = HSTRING::from(link.as_os_str());
     // No command can be longer.
-    let (mut program, mut words) = ([0; 1024], vec![0; 1 << 15]);
+    let (mut programs, mut words) = ([[0; 1024]; 2], vec![0; 1 << 15]);
     // SAFETY: `name` outlives the calls, and the places to write to are ours, with their real lengths.
     unsafe {
         // This fails if the thread already works in another mode. That one is fine too.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let found: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         found.cast::<IPersistFile>()?.Load(&name, STGM_READ)?;
-        found.GetPath(&mut program, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+        for (program, how) in programs.iter_mut().zip([SLGP_RAWPATH.0 as u32, 0]) {
+            found.GetPath(program, std::ptr::null_mut(), how)?;
+        }
         found.GetArguments(&mut words)?;
     }
-    let [program, words] = [&program[..], &words[..]].map(|text| {
+    let text = |text: &[u16]| {
         let end = text.iter().position(|letter| *letter == 0);
         String::from_utf16_lossy(&text[..end.unwrap_or(text.len())])
-    });
-    Ok(format!("\"{program}\" {words}").trim_end().into())
+    };
+    let [first, second] = [text(&programs[0]), text(&programs[1])];
+    let words = text(&words);
+    let is_one = second.is_empty() || expand(&first).eq_ignore_ascii_case(&second);
+    let programs = [Some(first), (!is_one).then_some(second)];
+    let programs = programs.into_iter().flatten();
+    Ok(programs
+        .map(|program| format!("\"{program}\" {words}").trim_end().into())
+        .collect())
 }
 
 fn read_accounts(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
@@ -763,13 +837,12 @@ fn save_task(name: &str, backup_dir: &Path) -> anyhow::Result<()> {
 }
 
 fn task_xml(name: &str) -> anyhow::Result<String> {
-    let done = Command::new(system_program("schtasks"))
-        .args(["/query", "/tn", name, "/xml"])
-        .output()?;
-    if !done.status.success() || done.stdout.is_empty() {
-        bail!("Windows doesn't describe the task {name}");
+    // Windows allows no such name, and it would end the quotes.
+    let known = (!name.contains('"')).then(|| ask_for_tasks("/tn \"!TASK!\" /xml", name).ok());
+    match known.flatten().filter(|xml| !xml.is_empty()) {
+        Some(xml) => Ok(xml),
+        None => bail!("Windows doesn't describe the task {name}"),
     }
-    Ok(console_text(&done.stdout))
 }
 
 /// Writes down a small setting before it is removed, so it can be put back by hand.

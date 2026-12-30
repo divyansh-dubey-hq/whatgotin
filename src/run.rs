@@ -195,7 +195,10 @@ pub fn finish(places: &Places, system: &dyn System, store: &Store) -> anyhow::Re
         return match open::close(&pending, started, before, places, system, store)? {
             Kept::Receipt(receipt) => Ok(*receipt),
             Kept::Nothing => bail!("nothing changed, so there is no receipt"),
-            Kept::Unclear(new) => bail!("{}", report::unclear(&new, &places.roots[0]).trim_end()),
+            Kept::Unclear(new, starts) => {
+                let text = report::unclear(&new, &starts, &places.roots[0]);
+                bail!("{}", text.trim_end())
+            }
         };
     }
     let age = crate::report::ago(started.started_ms, now_ms());
@@ -285,8 +288,8 @@ pub enum Kept {
     Receipt(Box<Receipt>),
     #[default]
     Nothing,
-    /// These folders are new, but could be from any program.
-    Unclear(Vec<PathBuf>),
+    /// These folders are new, but could be from any program. So could these, which start by themselves.
+    Unclear(Vec<PathBuf>, Vec<String>),
 }
 
 /// Compares the two looks and saves the receipt. Nobody waits for one from a recording that others
@@ -326,17 +329,19 @@ pub fn save_receipt(
             .extend(extensions::new_ones(&before, &after, places));
     }
     let changes = compare(&before, &after, &own, places);
-    let mut signs = control::since(&before, &after, started.started_ms, system);
+    let new = control::since(&before, &after, started.started_ms, system);
+    let (mut signs, starts) = (new.signs, new.unclear);
     let is_other = |mark: &String| *mark != trust::mark(store);
     if started.trusted.as_ref().is_some_and(is_other) {
-        signs.insert(0, control::trust_changed());
+        signs.push(control::trust_changed());
+        signs.sort();
     }
     if started.open.is_some() && changes.is_nothing() && signs.is_empty() {
         pending.discard()?;
         let unclear = changes.unclear(&after, places);
-        return Ok(match unclear.is_empty() {
+        return Ok(match unclear.is_empty() && starts.is_empty() {
             true => Kept::Nothing,
-            false => Kept::Unclear(unclear),
+            false => Kept::Unclear(unclear, starts),
         });
     }
 
@@ -373,6 +378,13 @@ pub fn save_receipt(
                 receipt.signs.push(sign);
             }
         }
+        // Only the first few are shown.
+        receipt.signs = control::tidy(receipt.signs);
+        for start in starts {
+            if !receipt.unclear.contains(&start) {
+                receipt.unclear.push(start);
+            }
+        }
         receipt.finished_ms = after.taken_ms;
         receipt.exit_code = exit_code;
         receipt.complete &= complete;
@@ -401,6 +413,7 @@ pub fn save_receipt(
             recordings: vec![started.recording],
             ran,
             signs,
+            unclear: starts,
             trusted: 0,
             changes,
         }
@@ -453,6 +466,7 @@ pub fn time_each_step(places: &Places, system: &dyn System) -> anyhow::Result<St
         recordings: Vec::new(),
         ran: Vec::new(),
         signs: Vec::new(),
+        unclear: Vec::new(),
         trusted: 0,
         changes,
     };

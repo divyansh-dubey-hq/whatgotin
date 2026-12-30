@@ -102,7 +102,8 @@ pub fn trust(
     let mut trusted = Trusted::load(store)?;
     eprintln!("{APP}: looking at your computer...");
     let (look, known) = control::check(places, system, &|sign| trusted.covers(sign))?;
-    let mut found = called(name, &look.signs);
+    // Some programs have several files, and a check only shows the first.
+    let mut found = called(name, &look.all);
     // Something that only an install has shown can be fine too.
     if store.names()?.iter().any(|receipt| receipt == name) {
         found.extend(trusted.quiet(&store.load(name)?.signs));
@@ -151,7 +152,11 @@ pub fn undo(name: &str, home: &Path, store: &Store) -> anyhow::Result<()> {
     let mut found = called(name, &trusted.0);
     if store.names()?.iter().any(|receipt| receipt == name) {
         let signs = store.load(name)?.signs;
-        found.extend(signs.into_iter().filter(|sign| trusted.covers(sign)));
+        let covers = |known: &&Sign| signs.iter().any(|sign| known.is_same(sign));
+        let others = trusted.0.iter().filter(covers).cloned();
+        found.extend(others.collect::<Vec<_>>());
+        found.sort();
+        found.dedup();
     }
     if found.is_empty() {
         bail!(
@@ -159,7 +164,7 @@ pub fn undo(name: &str, home: &Path, store: &Store) -> anyhow::Result<()> {
             clean(name)
         );
     }
-    trusted.0 = Trusted(found.clone()).quiet(&trusted.0);
+    trusted.0.retain(|known| !found.contains(known));
     trusted.save(store)?;
     let lines = advice::all(&found, home).join("\n  ");
     print(&format!("From now on this is shown again:\n\n  {lines}\n"))
@@ -188,7 +193,12 @@ fn called(name: &str, signs: &[Sign]) -> Vec<Sign> {
         if sign.kind != Kind::Account {
             names.extend([plain(&file.to_string_lossy()), plain(&sign.place)]);
         }
-        !name.trim().is_empty() && names.contains(&plain(name))
+        // These have no name of their own.
+        if [Kind::DefenderOff, Kind::LeftOut].contains(&sign.kind) {
+            names.extend(["defender", "microsoftdefender"].map(String::from));
+        }
+        let name = plain(name);
+        !name.trim().is_empty() && names.contains(&name)
     };
     signs.iter().filter(is_it).cloned().collect()
 }

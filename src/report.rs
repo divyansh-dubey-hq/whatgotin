@@ -47,7 +47,8 @@ pub fn summary(r: &Receipt, home: &Path) -> String {
         Some(code) => format!("  The installer reported a problem (exit code {code}).\n"),
     };
     // The name comes last, below an empty line.
-    let signs = advice::rows(&r.signs, r.trusted, home);
+    let mut signs = advice::rows(&r.signs, r.trusted, home);
+    signs.extend(advice::unclear(&r.unclear).map(|line| ("Unclear", line)));
     let who: Vec<Row> = ran_by(r, home).into_iter().collect();
     let taken = 2 + problem.lines().count() + signs.len() + who.len();
     let space = MOST_IN_SUMMARY.saturating_sub(taken);
@@ -84,15 +85,21 @@ pub fn summary(r: &Receipt, home: &Path) -> String {
 /// The signs that something could take control, and what changed in the files for SSH. For people who
 /// asked for JSON.
 pub fn warning(r: &Receipt, home: &Path) -> String {
+    let unclear = advice::unclear(&r.unclear).map(|line| ("Unclear", line));
     table(&advice::rows(&r.signs, r.trusted, home))
+        + &table(&unclear.into_iter().collect::<Vec<_>>())
         + &table(&ssh_rows(&r.changes.ssh, home, MOST_IN_SUMMARY))
 }
 
 /// Who ran it, if it wasn't you, and from where.
 fn ran_by(r: &Receipt, home: &Path) -> Option<Row> {
     let mut line = clean(r.by.as_ref()?);
-    let mut folders: Vec<&PathBuf> = r.ran.iter().filter_map(|ran| ran.folder.as_ref()).collect();
-    folders.dedup();
+    let mut folders: Vec<&PathBuf> = Vec::new();
+    for folder in r.ran.iter().filter_map(|ran| ran.folder.as_ref()) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
     if let Some(folder) = folders.first() {
         line += &format!(" in {}", tilde(folder, home));
     }
@@ -594,6 +601,10 @@ pub fn full(r: &Receipt, home: &Path) -> String {
     let path_entry = |(scope, entry): &(Scope, String)| for_whom(*scope, entry);
 
     section("Could take control", advice::all(&r.signs, home));
+    section(
+        "Starts by itself, and we couldn't tell what it runs or who has signed that",
+        r.unclear.iter().map(|name| clean_line(name)).collect(),
+    );
     let mut ssh = ssh_files(&c.ssh, home, None).concat();
     ssh.extend(ssh_notes(
         c.ssh.files.iter().map(|file| file.path.as_path()),
@@ -1223,7 +1234,7 @@ pub fn outcome(
 }
 
 /// Something is new, but nothing says that it is from the install.
-pub fn unclear(new: &[PathBuf], home: &Path) -> String {
+pub fn unclear(new: &[PathBuf], starts: &[String], home: &Path) -> String {
     const MOST: usize = 5;
     let mut lines: Vec<String> = new
         .iter()
@@ -1233,6 +1244,7 @@ pub fn unclear(new: &[PathBuf], home: &Path) -> String {
     if new.len() > MOST {
         lines.push(format!("and {} more", new.len() - MOST));
     }
+    lines.extend(advice::unclear(starts));
     format!(
         "There is no receipt, because nothing that changed can be put down to the install for sure.\n\
          New since it began, from it or from another program:\n  {}\n",
@@ -1501,6 +1513,7 @@ mod tests {
             recordings: Vec::new(),
             ran: Vec::new(),
             signs: Vec::new(),
+            unclear: Vec::new(),
             trusted: 0,
             changes,
         }
@@ -1828,6 +1841,20 @@ mod tests {
         assert!(s.contains("40 folders  (820 files, 820 KB)"), "{s}");
         assert!(s.contains("was interrupted"), "{s}");
         assert!(s.lines().count() <= 22, "{s}");
+        let without = r.clone();
+        // Two folders, and the first one again.
+        for folder in ["other", "code"] {
+            r.ran.push(Ran {
+                folder: Some(home().join(folder)),
+                scripts: Vec::new(),
+            });
+        }
+        r.unclear = (0..5).map(|n| format!("job{n}")).collect();
+        let s = summary(&r, &home());
+        assert!(s.contains("setup.sh, and 1 more\n"), "{s}");
+        let unclear = "  Unclear   job0, job1, job2, and 2 more start by themselves now.";
+        assert!(s.contains(unclear) && !summary(&without, &home()).contains("Unclear"));
+        assert!(full(&r, &home()).contains("job4"));
         assert!(s.lines().all(|line| line.chars().count() < 300), "{s}");
     }
 
