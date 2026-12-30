@@ -1,6 +1,8 @@
 //! The command line.
+use crate::advice;
 use crate::auto;
 use crate::changes::now_ms;
+use crate::control;
 use crate::hook;
 use crate::open;
 use crate::owns;
@@ -12,6 +14,7 @@ use crate::run::{self, Kept, Options};
 use crate::secrets::{hide, without_passwords};
 use crate::setup::{Around, set_up};
 use crate::system::this_computer;
+use crate::trust::{self, Trusted};
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use std::io::{IsTerminal, Read, stdin, stdout};
@@ -111,6 +114,25 @@ enum Command {
         /// Print as JSON, for scripts
         #[arg(long, conflicts_with = "full")]
         json: bool,
+    },
+    /// Look for signs that something could take control of this computer. Changes nothing. Returns 1 if
+    /// there are signs, and 2 if it couldn't look
+    Check {
+        /// Also list what starts by itself, as far as we know it, and who has signed it
+        #[arg(long)]
+        full: bool,
+        /// Print as JSON, for scripts
+        #[arg(long, conflicts_with = "full")]
+        json: bool,
+    },
+    /// Don't show a sign again that you know. Asks first, in a terminal. Without a name, list what you
+    /// trust
+    Trust {
+        /// Such as `anydesk`, or the name of a receipt
+        name: Option<String>,
+        /// Show it again from now on
+        #[arg(long, requires = "name")]
+        undo: bool,
     },
     /// Put this program in its place, so that every terminal finds it. Shows what will happen and asks
     /// first. To take it away again: `remove whatgotin`
@@ -231,12 +253,13 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             };
             let system = this_computer();
             let receipt = run::record(run::parse(&command), options, &places, &*system, &store)?;
+            let shown = trust::quiet(&receipt, &store);
             if json {
                 print(&report::json(&without_passwords(&receipt))?)?;
-                eprint!("{}", report::warning(&receipt, home));
+                eprint!("{}", report::warning(&shown, home));
             } else {
                 // Not stdout, which may be piped into another program along with the installer's.
-                eprint!("\n{}", report::summary(&receipt, home));
+                eprint!("\n{}", report::summary(&shown, home));
             }
             // The full number, as Windows installers use codes above 255.
             std::process::exit(receipt.exit_code.unwrap_or(1));
@@ -257,7 +280,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             match open::stop(&places, &*this_computer(), &store)? {
                 Kept::Receipt(receipt) => {
                     eprintln!();
-                    print(&report::summary(&receipt, home))?;
+                    print(&report::summary(&trust::quiet(&receipt, &store), home))?;
                 }
                 Kept::Nothing => print("Nothing changed, so there is no receipt.\n")?,
                 Kept::Unclear(new) => print(&report::unclear(&new, home))?,
@@ -298,7 +321,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Finish { discard: false } => {
             let receipt = run::finish(&places, &*this_computer(), &store)?;
             eprintln!();
-            print(&report::summary(&receipt, home))?;
+            print(&report::summary(&trust::quiet(&receipt, &store), home))?;
         }
         Command::Remove { name, yes } => {
             let (mut system, trash) = (this_computer(), removal::this_trash());
@@ -316,15 +339,34 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             json,
         } => {
             let receipt = without_passwords(&store.load(&name)?);
-            print(&if json {
-                report::json(&receipt)?
-            } else if markdown {
+            if json {
+                print(&report::json(&receipt)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            let receipt = trust::quiet(&receipt, &store);
+            print(&if markdown {
                 report::markdown(&receipt, home)
             } else if full {
                 report::full(&receipt, home)
             } else {
                 report::summary(&receipt, home)
             })?;
+        }
+        Command::Check { full, json } => return Ok(check(full, json, &places, &store)),
+        Command::Trust { name: None, .. } => {
+            print(&trust::list(&Trusted::load(&store)?, home))?;
+        }
+        Command::Trust {
+            name: Some(name),
+            undo: true,
+        } => trust::undo(&name, home, &store)?,
+        Command::Trust {
+            name: Some(name),
+            undo: false,
+        } => {
+            if !trust::trust(&name, &places, &*this_computer(), &store)? {
+                return Ok(ExitCode::FAILURE);
+            }
         }
         Command::Setup { yes } => {
             let program = std::env::current_exe().and_then(std::fs::read);
@@ -340,6 +382,38 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns 1 if there is something to look at, and 2 if the look itself failed.
+fn check(full: bool, json: bool, places: &Places, store: &Store) -> ExitCode {
+    let home = &places.roots[0];
+    let trusted = Trusted::load(store).unwrap_or_else(|error| {
+        eprintln!("{APP}: {}", report::error(&error));
+        Trusted::default()
+    });
+    eprintln!("{APP}: looking at your computer...");
+    let found = control::check(places, &*this_computer(), &|sign| trusted.covers(sign));
+    let shown = found.and_then(|(look, known)| {
+        print(&match json {
+            true => report::json(&serde_json::json!({
+                "signs": look.signs,
+                "trusted": known.len(),
+                "looked_at": look.starts.len(),
+                "unclear": look.unclear(),
+                "not_looked_at": advice::not_seen(&look, home),
+            }))?,
+            false => advice::check(&look, known.len(), home, full),
+        })?;
+        Ok(look.signs.is_empty())
+    });
+    match shown {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => {
+            eprintln!("{APP}: {}", report::error(&error));
+            ExitCode::from(2)
+        }
+    }
 }
 
 /// Every receipt, oldest first. Says so if one can't be read.

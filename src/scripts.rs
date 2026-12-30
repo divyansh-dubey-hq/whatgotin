@@ -14,16 +14,31 @@ pub struct Around {
     pub home: PathBuf,
 }
 
+/// A file that a command runs, and the commands in it.
+pub struct Script {
+    pub file: PathBuf,
+    pub text: String,
+    pub language: Language,
+}
+
 /// This is called before each command of an agent, so it has to be quick.
 const MOST_BYTES: u64 = 200_000;
 
-/// The text of what this command runs from a file. `words` begin with the program itself.
-pub fn run_by(program: &str, words: &[String], around: &Around) -> Vec<(String, Language)> {
+/// What this command runs from a file. `words` begin with the program itself.
+pub fn run_by(program: &str, words: &[String], around: &Around) -> Vec<Script> {
     let Some((first, arguments)) = words.split_first() else {
         return Vec::new();
     };
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let in_shell = |texts: Vec<String>| texts.into_iter().map(|text| (text, Shell)).collect();
+    let in_shell = |found: Option<(PathBuf, Vec<String>)>| {
+        let (file, texts) = found.unwrap_or_default();
+        let script = |text| Script {
+            file: file.clone(),
+            text,
+            language: Shell,
+        };
+        texts.into_iter().map(script).collect()
+    };
     let script = match program {
         "make" | "gmake" | "just" => {
             return in_shell(targets(program == "just", &arguments, around));
@@ -163,10 +178,15 @@ fn read(file: &Path, home: &Path) -> Option<String> {
 }
 
 /// `by_shell` says that a shell opens this file, whatever it is called.
-fn open(word: &str, by_shell: bool, around: &Around) -> Option<(String, Language)> {
+fn open(word: &str, by_shell: bool, around: &Around) -> Option<Script> {
     let file = resolve(word, around)?;
     let text = read(&file, &around.home)?;
-    commands_in(&file, text, by_shell)
+    let (text, language) = commands_in(&file, text, by_shell)?;
+    Some(Script {
+        file,
+        text,
+        language,
+    })
 }
 
 /// The commands in the text of this file. Nothing if it isn't a script that we know.
@@ -294,7 +314,8 @@ struct Rules {
     values: HashMap<String, String>,
 }
 
-fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Vec<String> {
+/// The file, and the lines in it that run.
+fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Option<(PathBuf, Vec<String>)> {
     let mut folder = around.clone();
     let mut names: Vec<&str> = match is_just {
         true => vec!["justfile", "Justfile", ".justfile"],
@@ -309,14 +330,9 @@ fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Vec<String> {
         };
         match option {
             "-C" | "--directory" | "-f" | "--file" | "--makefile" | "--justfile" => {
-                let Some(value) = joined.or_else(|| words.next().copied()) else {
-                    return Vec::new();
-                };
+                let value = joined.or_else(|| words.next().copied())?;
                 if ["-C", "--directory"].contains(&option) {
-                    let Some(there) = folder_of(Some(value), &folder) else {
-                        return Vec::new();
-                    };
-                    folder = there;
+                    folder = folder_of(Some(value), &folder)?;
                 } else {
                     names = vec![value];
                 }
@@ -329,9 +345,10 @@ fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Vec<String> {
         }
     }
     let mut files = names.iter().filter_map(|name| resolve(name, &folder));
-    let Some(text) = files.find_map(|file| read(&file, &around.home)) else {
-        return Vec::new();
-    };
+    let (file, text) = files.find_map(|file| {
+        let text = read(&file, &around.home)?;
+        Some((file, text))
+    })?;
     let mut rules = Rules::read(&text, is_just);
     rules.values.extend(values);
     if wanted.is_empty() {
@@ -341,7 +358,8 @@ fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Vec<String> {
     for target in wanted {
         rules.collect(&target, &mut seen, &mut lines);
     }
-    lines.iter().map(|line| rules.fill_in(line, 0)).collect()
+    let lines = lines.iter().map(|line| rules.fill_in(line, 0));
+    Some((file, lines.collect()))
 }
 
 impl Rules {
@@ -447,16 +465,13 @@ impl Rules {
 }
 
 /// What `npm run x` and the like run. A plain `npm install` runs some of these too.
-fn package(program: &str, arguments: &[&str], around: &Around) -> Vec<String> {
+fn package(program: &str, arguments: &[&str], around: &Around) -> Option<(PathBuf, Vec<String>)> {
     let mut folder = around.clone();
     let mut plain = Vec::new();
     let mut words = arguments.iter().take_while(|word| **word != "--");
     while let Some(word) = words.next() {
         if ["--prefix", "--cwd", "--dir", "-C"].contains(word) {
-            let Some(there) = words.next().and_then(|word| folder_of(Some(word), &folder)) else {
-                return Vec::new();
-            };
-            folder = there;
+            folder = folder_of(Some(words.next()?), &folder)?;
         } else if !word.starts_with('-') {
             plain.push(*word);
         }
@@ -470,17 +485,16 @@ fn package(program: &str, arguments: &[&str], around: &Around) -> Vec<String> {
             names.map(str::to_string).into()
         }
         _ if program != "npm" => with_hooks(Some(first)),
-        _ => return Vec::new(),
+        _ => return None,
     };
     let file = folder.folder.join("package.json");
-    let Some(text) = read(&file, &around.home) else {
-        return Vec::new();
-    };
+    let text = read(&file, &around.home)?;
     let package: Value = serde_json::from_str(&text).unwrap_or_default();
     let scripts = names
         .iter()
         .filter_map(|name| package["scripts"][name].as_str());
-    scripts.map(str::to_string).collect()
+    let scripts = scripts.map(str::to_string).collect();
+    Some((file, scripts))
 }
 
 fn with_hooks(name: Option<&str>) -> Vec<String> {
@@ -514,6 +528,21 @@ mod tests {
             };
             let found = look_at(line, language, Some(&around));
             (found.reach, found.about)
+        }
+
+        /// The files that lead to an install, from the folder of the project.
+        fn scripts(&self, line: &str) -> Vec<String> {
+            let around = Around {
+                folder: self.0.path().join("app"),
+                home: self.0.path().join("home"),
+            };
+            let found = look_at(line, Language::Shell, Some(&around)).scripts;
+            let name = |file: &PathBuf| {
+                let below = file.strip_prefix(&around.folder).unwrap();
+                let parts: Vec<_> = below.iter().map(|part| part.to_string_lossy()).collect();
+                parts.join("/")
+            };
+            found.iter().map(name).collect()
         }
 
         /// Each line has to lead to this install.
@@ -617,6 +646,30 @@ mod tests {
             "just",
             "make -f other deps",
         ]);
+    }
+
+    #[test]
+    fn names_the_scripts_that_an_install_is_in() {
+        let project = Project::new(&[
+            ("app/all.sh", "ls\n./hello.sh\n./tools/setup.sh\n"),
+            ("app/hello.sh", "echo hello"),
+            ("app/tools/setup.sh", "brew install jq"),
+            ("app/Makefile", "deps:\n\tbrew install jq\n"),
+            (
+                "app/package.json",
+                r#"{"scripts": {"setup": "bash all.sh"}}"#,
+            ),
+        ]);
+        let both = ["all.sh", "tools/setup.sh"];
+        assert_eq!(project.scripts("./all.sh"), both);
+        assert_eq!(project.scripts("./all.sh && bash all.sh"), both);
+        let all = ["package.json", "all.sh", "tools/setup.sh"];
+        assert_eq!(project.scripts("npm run setup"), all);
+        // Windows finds it by any spelling.
+        let makefile = project.scripts("make deps").concat().to_lowercase();
+        assert_eq!(makefile, "makefile");
+        assert_eq!(project.scripts("brew install jq"), [""; 0]);
+        assert_eq!(project.scripts("./hello.sh"), [""; 0]);
     }
 
     #[test]

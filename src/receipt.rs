@@ -1,5 +1,6 @@
 //! Receipts: the saved record of what one install added or changed.
 use crate::changes::{Changes, hash};
+use crate::control::Sign;
 use crate::held::Folder;
 use crate::places::{APP, is_link, path_key, same_path};
 use crate::secrets::{HIDDEN, hide, hide_bytes, is_secret_name};
@@ -22,6 +23,9 @@ pub struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
     pub commands: Vec<String>,
+    /// Where they ran, and the scripts that they were in. Missing in older receipts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ran: Vec<Ran>,
     pub started_ms: i64,
     pub finished_ms: i64,
     /// Missing if the installer was stopped before it could finish.
@@ -30,7 +34,22 @@ pub struct Receipt {
     /// The number of each recording in here, so that none is added twice. Old receipts have none.
     #[serde(default)]
     pub recordings: Vec<u64>,
+    /// What could take control of this computer and wasn't there before. Missing in older receipts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signs: Vec<Sign>,
+    /// How many more there are that you trust. Only for showing it.
+    #[serde(skip)]
+    pub trusted: usize,
     pub changes: Changes,
+}
+
+/// Where a command ran, and what it ran.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ran {
+    pub folder: Option<PathBuf>,
+    /// The scripts with an install in them.
+    #[serde(default)]
+    pub scripts: Vec<PathBuf>,
 }
 
 impl Receipt {
@@ -91,7 +110,13 @@ impl Store {
                 self.dir.display()
             );
         }
-        for part in ["receipts", "removed", "pending", "recording.lock"] {
+        for part in [
+            "receipts",
+            "removed",
+            "pending",
+            "recording.lock",
+            "trusted.json",
+        ] {
             refuse_link(&self.dir.join(part))?;
         }
         Ok(())
@@ -405,6 +430,9 @@ mod tests {
             exit_code: Some(0),
             complete: true,
             recordings: vec![u64::MAX],
+            ran: Vec::new(),
+            signs: Vec::new(),
+            trusted: 0,
             changes: Changes {
                 added: vec![AddedTree {
                     root: "/x/é".into(),

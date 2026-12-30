@@ -1,9 +1,11 @@
 use super::unix::{self, names_in, plain_name};
-use super::{ItemKind, Scope, System, SystemItem, SystemState, cron, run, sudo};
+use super::{ItemKind, Scope, System, SystemItem, SystemState};
+use super::{accounts, cron, run, sudo, system_program};
 use crate::drives::{Drives, MACOS};
 use crate::held;
 use anyhow::bail;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub struct RealSystem;
 
@@ -24,6 +26,17 @@ fn brew_of(item: &SystemItem) -> Option<PathBuf> {
     };
     let mut folders = HOMEBREW.iter().map(PathBuf::from);
     folders.find(|folder| folder.join(shelf).join(name).exists())
+}
+
+/// What macOS knows about accounts or groups.
+fn ask(what: &str, which: &[&str]) -> Option<String> {
+    let done = Command::new(system_program("dscacheutil"))
+        .args(["-q", what])
+        .args(which)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&done.stdout).into_owned();
+    (done.status.success() && !text.is_empty()).then_some(text)
 }
 
 fn startup_folders() -> Vec<PathBuf> {
@@ -65,12 +78,26 @@ impl System for RealSystem {
                 }
             }
         }
+        match (ask("user", &[]), ask("group", &["-a", "name", "admin"])) {
+            (Some(list), Some(group)) => {
+                let members = group.lines().find_map(|line| line.strip_prefix("users: "));
+                let admins: Vec<&str> = members.unwrap_or_default().split_whitespace().collect();
+                state.items.extend(accounts::in_list(&list, &admins, 500));
+            }
+            _ => {
+                state.unread.insert(ItemKind::Account);
+            }
+        }
         cron::read(&mut state);
         Ok(state)
     }
 
     fn is_admin(&self) -> bool {
         unix::is_admin()
+    }
+
+    fn you(&self) -> Vec<String> {
+        unix::you()
     }
 
     fn remove_path_entry(&mut self, _scope: Scope, entry: &str) -> anyhow::Result<()> {

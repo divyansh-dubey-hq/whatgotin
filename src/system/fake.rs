@@ -1,5 +1,7 @@
 //! A pretend computer for tests, kept in a JSON file.
-use super::{ItemKind, Scope, StillNeeded, System, SystemItem, SystemState};
+use super::{
+    Commands, ItemKind, Protection, Scope, Signature, StillNeeded, System, SystemItem, SystemState,
+};
 use super::{has_whole_path, is_in_key, only_known_keys, same_entry, split_command};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +19,16 @@ struct Saved {
     /// Registry keys that are too deep for `read`.
     #[serde(default)]
     deep_keys: BTreeSet<String>,
+    /// Who signed these programs, or nobody. For all others that can't be told.
+    #[serde(default)]
+    signed: BTreeMap<PathBuf, Option<String>>,
+    #[serde(default)]
+    protection: Vec<Protection>,
+    #[serde(default)]
+    hides_protection: bool,
+    /// What the scheduled tasks run. `None` if nobody can find out.
+    #[serde(default)]
+    tasks: Option<Commands>,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -57,6 +69,32 @@ impl FakeSystem {
     pub fn set_deep_keys(&self, keys: &[&str]) -> anyhow::Result<()> {
         let mut saved = self.load()?;
         saved.deep_keys = keys.iter().map(|key| key.to_string()).collect();
+        self.save(&saved)
+    }
+
+    pub fn sign(&self, program: &Path, by: Option<&str>) -> anyhow::Result<()> {
+        let mut saved = self.load()?;
+        saved.signed.insert(program.into(), by.map(str::to_string));
+        self.save(&saved)
+    }
+
+    /// `None` if nobody can find out.
+    pub fn set_protection(&self, events: Option<&[Protection]>) -> anyhow::Result<()> {
+        let mut saved = self.load()?;
+        saved.hides_protection = events.is_none();
+        saved.protection = events.unwrap_or_default().to_vec();
+        self.save(&saved)
+    }
+
+    /// What each scheduled task runs.
+    pub fn set_tasks(&self, tasks: &[(&str, &str)]) -> anyhow::Result<()> {
+        let mut saved = self.load()?;
+        let mut all = Commands::new();
+        for (name, command) in tasks {
+            let commands = all.entry(name.to_string()).or_default();
+            commands.insert(command.to_string());
+        }
+        saved.tasks = Some(all);
         self.save(&saved)
     }
 
@@ -170,6 +208,28 @@ impl System for FakeSystem {
             .retain(|item| !item.uninstall_command().is_some_and(is_it));
         self.write(&state)?;
         Ok(0)
+    }
+
+    fn signature(&self, program: &Path) -> Signature {
+        let signed = self.load().map(|saved| saved.signed).unwrap_or_default();
+        match signed.get(program) {
+            Some(Some(name)) => Signature::By(name.clone()),
+            Some(None) => Signature::Nobody,
+            None => Signature::Unknown,
+        }
+    }
+
+    fn commands_of_tasks(&self) -> Option<Commands> {
+        self.load().ok()?.tasks
+    }
+
+    fn you(&self) -> Vec<String> {
+        vec!["root".into(), "you".into()]
+    }
+
+    fn protection(&self, _within_ms: i64) -> Option<Vec<Protection>> {
+        let saved = self.load().ok()?;
+        (!saved.hides_protection).then_some(saved.protection)
     }
 
     fn package_files(&self, item: &SystemItem) -> Vec<PathBuf> {

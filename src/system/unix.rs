@@ -11,6 +11,17 @@ pub fn is_admin() -> bool {
     unsafe { geteuid() == 0 }
 }
 
+/// With `sudo` that is the one who called it. Nothing else can set this for an administrator.
+pub fn you() -> Vec<String> {
+    let done = Command::new(super::system_program("id"))
+        .arg("-un")
+        .output();
+    let name = done.map_or(Vec::new(), |done| done.stdout);
+    let name = String::from_utf8_lossy(&name).trim().to_string();
+    let caller = std::env::var("SUDO_USER").ok().filter(|_| is_admin());
+    ["root".into(), name].into_iter().chain(caller).collect()
+}
+
 pub fn run_uninstaller(command: &str) -> anyhow::Result<i32> {
     let status = Command::new("/bin/sh").arg("-c").arg(command).status()?;
     Ok(status.code().unwrap_or(-1))

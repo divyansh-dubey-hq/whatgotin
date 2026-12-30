@@ -2,6 +2,16 @@
 
 <!-- The release only starts with a date here, as in: ## 0.1.0 (2026-12-31) -->
 
+## Next
+
+- **Could it take control?** A receipt starts with signs that something in the install could take control of your
+  computer: a program for remote control, something unsigned or scrambled that starts by itself, a new account or SSH
+  key, and what Microsoft Defender has found or was told to leave out.
+- `check` looks for the same signs without an install. It says what to do, and what it couldn't look at.
+- `trust` doesn't show a sign again that you know. It asks first, and only in a terminal.
+- A receipt says who ran the install, in which folder, and from which script.
+- After a removal, it says what that can't undo if there were such signs.
+
 ## 0.2.0 (2026-12-29)
 
 - **Automatic receipts in Claude Code.** After `whatgotin auto on`, an install that it runs gets a receipt by

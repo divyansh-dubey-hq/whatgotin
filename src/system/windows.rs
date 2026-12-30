@@ -1,5 +1,7 @@
+use super::accounts::account;
 use super::{AS_ADMIN, expand, may_remove_key, needs_elevation, run, split_command};
-use super::{ItemKind, Scope, System, SystemItem, SystemState, UNKNOWN};
+use super::{Commands, commands_in, defender, signature, with_commands};
+use super::{ItemKind, Protection, Scope, Signature, System, SystemItem, SystemState, UNKNOWN};
 use super::{only_known_keys, store_apps, system_program, with_entry, without_entry};
 use crate::drives::{Drives, WINDOWS};
 use crate::group::Group;
@@ -20,8 +22,19 @@ use std::process::Command;
 use windows::Win32::Storage::FileSystem::{
     GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, QueryDosDeviceW,
 };
-use windows::core::HSTRING;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, IPersistFile, STGM_READ,
+};
+use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
+use windows::core::{HSTRING, Interface};
+use windows_sys::Win32::Globalization::{CP_OEMCP, MultiByteToWideChar};
+use windows_sys::Win32::NetworkManagement::NetManagement::{
+    FILTER_NORMAL_ACCOUNT, NetApiBufferFree, NetUserEnum, UF_ACCOUNTDISABLE, USER_INFO_1,
+    USER_PRIV_ADMIN,
+};
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
 use winreg::types::FromRegValue;
 use winreg::{RegKey, RegValue};
@@ -36,6 +49,19 @@ const SOFTWARE: [&str; 3] = [
 ];
 
 pub struct RealSystem;
+
+/// Events from a log of Windows as XML, the oldest one first. `None` if it can't be read, which isn't the
+/// same as no events.
+fn events(log: &str, query: &str) -> Option<String> {
+    let done = Command::new(system_program("wevtutil"))
+        .args(["qe", log, &format!("/q:{query}"), "/f:xml", "/uni:true"])
+        .output()
+        .ok()
+        .filter(|done| done.status.success())?;
+    let (letters, _) = done.stdout.as_chunks();
+    let letters = letters.iter().map(|two| u16::from_le_bytes(*two));
+    Some(String::from_utf16_lossy(&letters.collect::<Vec<_>>()))
+}
 
 impl System for RealSystem {
     fn read(&self) -> anyhow::Result<SystemState> {
@@ -70,6 +96,7 @@ impl System for RealSystem {
         }
         note(ItemKind::InstalledProgram, read_store_apps(items));
         note(ItemKind::ScheduledTask, read_tasks(items));
+        note(ItemKind::Account, read_accounts(items));
         Ok(state)
     }
 
@@ -158,6 +185,7 @@ impl System for RealSystem {
                 run("schtasks", &["/delete", "/tn", &item.id, "/f"])
             }
             ItemKind::Package => bail!("packages aren't tracked on Windows"),
+            ItemKind::Account => bail!("accounts are never removed"),
         }
     }
 
@@ -196,6 +224,54 @@ impl System for RealSystem {
 
     fn task_program(&self, task: &SystemItem) -> Option<String> {
         super::program_in_task(&task_xml(&task.id).ok()?)
+    }
+
+    fn commands_of_tasks(&self) -> Option<Commands> {
+        let done = Command::new(system_program("schtasks"))
+            .args(["/query", "/xml"])
+            .output()
+            .ok()
+            .filter(|done| done.status.success())?;
+        Some(commands_in(&console_text(&done.stdout), part_of_a_program))
+    }
+
+    fn you(&self) -> Vec<String> {
+        let mut name = [0; 257];
+        let mut length = name.len() as u32;
+        // SAFETY: the place to write to is ours, with its real length.
+        let done = unsafe { GetUserNameW(name.as_mut_ptr(), &mut length) };
+        let letters = name.iter().take_while(|letter| **letter != 0);
+        let name = String::from_utf16_lossy(&letters.copied().collect::<Vec<_>>());
+        (done != 0).then_some(name).into_iter().collect()
+    }
+
+    fn starts(&self, state: &SystemState, tasks: &Commands) -> Vec<SystemItem> {
+        let mut all = with_commands(state, tasks);
+        for service in all.iter_mut().filter(|one| one.kind == ItemKind::Service) {
+            if let Some(command) = behind_a_service(service) {
+                service.value = command;
+            }
+        }
+        all.extend(
+            startup_folders()
+                .iter()
+                .flat_map(|folder| files_that_start(folder)),
+        );
+        all
+    }
+
+    fn signature(&self, program: &Path) -> Signature {
+        signature::of(program)
+    }
+
+    fn protection(&self, within_ms: i64) -> Option<Vec<Protection>> {
+        let numbers = [1116, 1117, 5000, 5001, 5007].map(|number| format!("EventID={number}"));
+        let query = format!(
+            "*[System[({}) and TimeCreated[timediff(@SystemTime) <= {within_ms}]]]",
+            numbers.join(" or ")
+        );
+        let log = "Microsoft-Windows-Windows Defender/Operational";
+        Some(defender::in_log(&events(log, &query)?))
     }
 
     fn run_uninstaller(&mut self, command: &str) -> anyhow::Result<i32> {
@@ -480,12 +556,171 @@ fn read_tasks(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
     if !done.status.success() {
         return Err(io::Error::other("schtasks failed"));
     }
-    for line in String::from_utf8_lossy(&done.stdout).lines() {
+    for line in console_text(&done.stdout).lines() {
         if let Some((name, _)) = line.strip_prefix('"').and_then(|l| l.split_once('"'))
             && name.starts_with('\\')
         {
             items.insert(item(ItemKind::ScheduledTask, name.into(), String::new()));
         }
+    }
+    Ok(())
+}
+
+/// Programs for the console write in its own old alphabet, except for some that write UTF-8.
+fn console_text(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.into();
+    }
+    let Ok(length) = i32::try_from(bytes.len()) else {
+        return String::from_utf8_lossy(bytes).into();
+    };
+    // One byte never becomes more than one of these.
+    let mut letters = vec![0; bytes.len()];
+    // SAFETY: both places are ours, with their real lengths.
+    let count = unsafe {
+        MultiByteToWideChar(
+            CP_OEMCP,
+            0,
+            bytes.as_ptr(),
+            length,
+            letters.as_mut_ptr(),
+            length,
+        )
+    };
+    String::from_utf16_lossy(&letters[..usize::try_from(count).unwrap_or_default()])
+}
+
+/// The program behind a number such as `{0F87369F-...}`. Yours come before those for everyone.
+fn part_of_a_program(number: &str) -> Option<String> {
+    let bases = [r"HKCU\Software\Classes", r"HKLM\Software\Classes"];
+    let mut keys = bases.iter().flat_map(|base| {
+        ["InprocServer32", "LocalServer32"].map(|kind| format!(r"{base}\CLSID\{number}\{kind}"))
+    });
+    keys.find_map(|key| {
+        let command: String = look(&key).ok()??.get_value("").ok()?;
+        let command = command.trim();
+        // A library is only its path, without quotes.
+        let is_library = key.ends_with("InprocServer32");
+        let command = match is_library && !command.starts_with('"') {
+            true => format!("\"{command}\""),
+            false => command.into(),
+        };
+        (command.len() > 2).then_some(command)
+    })
+}
+
+/// Many services are a library that one program of Windows runs, and a driver may have no path at all.
+/// Nothing if what the service says about itself is the whole answer.
+fn behind_a_service(service: &SystemItem) -> Option<String> {
+    let name = &service.id;
+    if service.value.is_empty() {
+        let kind: u32 = look(&format!("{SERVICES}\\{name}"))
+            .ok()??
+            .get_value("Type")
+            .ok()?;
+        const DRIVERS: u32 = 0x1 | 0x2 | 0x8;
+        return (kind & DRIVERS != 0).then(|| format!(r"System32\drivers\{name}.sys"));
+    }
+    let (program, _) = split_command(&service.value);
+    let is_shared = Path::new(&program)
+        .file_stem()
+        .is_some_and(|name| name.eq_ignore_ascii_case("svchost"));
+    if !is_shared {
+        return None;
+    }
+    let keys = [
+        format!(r"{SERVICES}\{name}\Parameters"),
+        format!(r"{SERVICES}\{name}"),
+    ];
+    let library = keys.iter().find_map(|key| {
+        let library: String = look(key).ok()??.get_value("ServiceDll").ok()?;
+        Some(format!("\"{}\"", library.trim().trim_matches('"')))
+    });
+    // Its signature is that of Windows, whatever it runs.
+    Some(library.unwrap_or(UNKNOWN.into()))
+}
+
+/// Windows opens everything in these when you sign in.
+fn startup_folders() -> Vec<PathBuf> {
+    const BELOW: &str = r"Microsoft\Windows\Start Menu\Programs\Startup";
+    let [for_all, ..] = program_folders();
+    let folders = dirs::config_dir().into_iter().chain([for_all]);
+    folders.map(|folder| folder.join(BELOW)).collect()
+}
+
+fn files_that_start(folder: &Path) -> Vec<SystemItem> {
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let files = files.map(|file| file.path()).filter(|path| {
+        let name = path.file_name().unwrap_or_default();
+        !name.eq_ignore_ascii_case("desktop.ini")
+    });
+    let start = |path: PathBuf| {
+        let id = path.to_string_lossy().into_owned();
+        let is_link = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        let command = match is_link {
+            true => where_it_leads(&path).unwrap_or_default(),
+            false => format!("\"{id}\""),
+        };
+        item(ItemKind::Startup, id, command)
+    };
+    files.map(start).collect()
+}
+
+/// The command behind a link such as `Demo.lnk`.
+fn where_it_leads(link: &Path) -> windows::core::Result<String> {
+    let name = HSTRING::from(link.as_os_str());
+    // No command can be longer.
+    let (mut program, mut words) = ([0; 1024], vec![0; 1 << 15]);
+    // SAFETY: `name` outlives the calls, and the places to write to are ours, with their real lengths.
+    unsafe {
+        // This fails if the thread already works in another mode. That one is fine too.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let found: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        found.cast::<IPersistFile>()?.Load(&name, STGM_READ)?;
+        found.GetPath(&mut program, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+        found.GetArguments(&mut words)?;
+    }
+    let [program, words] = [&program[..], &words[..]].map(|text| {
+        let end = text.iter().position(|letter| *letter == 0);
+        String::from_utf16_lossy(&text[..end.unwrap_or(text.len())])
+    });
+    Ok(format!("\"{program}\" {words}").trim_end().into())
+}
+
+fn read_accounts(items: &mut BTreeSet<SystemItem>) -> io::Result<()> {
+    const ALL_IN_ONE_GO: u32 = u32::MAX;
+    let (mut list, mut count, mut total) = (std::ptr::null_mut(), 0, 0);
+    // SAFETY: Windows makes the list and says how long it is. We free it after copying the names, which
+    // are in there too.
+    unsafe {
+        let result = NetUserEnum(
+            std::ptr::null(),
+            1,
+            FILTER_NORMAL_ACCOUNT,
+            &mut list,
+            ALL_IN_ONE_GO,
+            &mut count,
+            &mut total,
+            std::ptr::null_mut(),
+        );
+        if result != 0 || list.is_null() {
+            if !list.is_null() {
+                NetApiBufferFree(list.cast());
+            }
+            return Err(io::Error::other("Windows doesn't list the accounts"));
+        }
+        let accounts = std::slice::from_raw_parts(list.cast::<USER_INFO_1>(), count as usize);
+        for one in accounts {
+            let length = (0..).take_while(|at| *one.usri1_name.add(*at) != 0).count();
+            let name = std::slice::from_raw_parts(one.usri1_name, length);
+            let name = String::from_utf16_lossy(name);
+            if one.usri1_flags & UF_ACCOUNTDISABLE == 0 {
+                items.insert(account(&name, one.usri1_priv == USER_PRIV_ADMIN));
+            }
+        }
+        NetApiBufferFree(list.cast());
     }
     Ok(())
 }
@@ -534,7 +769,7 @@ fn task_xml(name: &str) -> anyhow::Result<String> {
     if !done.status.success() || done.stdout.is_empty() {
         bail!("Windows doesn't describe the task {name}");
     }
-    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+    Ok(console_text(&done.stdout))
 }
 
 /// Writes down a small setting before it is removed, so it can be put back by hand.
@@ -588,6 +823,23 @@ mod tests {
     use super::*;
     use crate::test_support::link_dir;
     use std::fs;
+
+    /// Only reads. Everyone may read this log, and every Windows has it.
+    #[test]
+    fn a_log_that_cannot_be_read_is_not_an_empty_one() {
+        let none = events("System", "*[System[EventID=1 and EventID=2]]");
+        assert!(!none.unwrap().contains("<Event "));
+        assert_eq!(events("There is no such log", "*"), None);
+    }
+
+    #[test]
+    fn a_console_can_write_in_an_old_alphabet() {
+        assert_eq!(console_text("Größe".as_bytes()), "Größe");
+        let old = console_text(b"T\x81r");
+        assert!(old.starts_with('T') && old.ends_with('r'), "{old}");
+        assert!(!old.contains(UNKNOWN), "{old}");
+        assert_eq!(console_text(b""), "");
+    }
 
     /// Any program can put a folder on the PATH, with one of its own in it.
     #[test]

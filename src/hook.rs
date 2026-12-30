@@ -9,6 +9,7 @@ use crate::run::Kept;
 use crate::scripts::Around;
 use crate::secrets::without_passwords;
 use crate::system::System;
+use crate::trust;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -57,7 +58,7 @@ pub fn claude(
     let told = open::tell(&news(&event)?, places, &*system(), store);
     match told {
         Ok(Told::Nothing) => None,
-        Ok(Told::Over(kept)) => about(&kept, &event.hook_event_name, places),
+        Ok(Told::Over(kept)) => about(&kept, &event.hook_event_name, places, store),
         Ok(Told::Waits) => Some(json!({ "systemMessage": format!(
             "{APP}: this install shares a receipt with one in another session, and that one isn't \
              done yet. If that session is gone, save the receipt with: {APP} finish"
@@ -98,10 +99,11 @@ fn before(
         prompt: event.prompt_id.clone(),
         by_helper: event.agent_id.is_some(),
         skip: skip(event.cwd.as_deref(), places),
+        folder: event.cwd.clone(),
     };
     match open::begin(install, places, &*system(), store) {
         // An earlier one that nobody has ended yet.
-        Ok(kept) => about(&kept, "", places),
+        Ok(kept) => about(&kept, "", places, store),
         Err(error) => Some(json!({ "systemMessage": format!(
             "{APP}: this install isn't being recorded: {}",
             report::error(&error)
@@ -167,7 +169,7 @@ fn news(event: &Event) -> Option<News> {
 /// What you see, and what Claude gets to know. An installer chooses the names of its files, and could
 /// write something for Claude into them. So Claude only gets our own words and the receipt's name,
 /// which has no spaces.
-fn about(kept: &Kept, event: &str, places: &Places) -> Option<Value> {
+fn about(kept: &Kept, event: &str, places: &Places, store: &Store) -> Option<Value> {
     let receipt = match kept {
         Kept::Receipt(receipt) => receipt,
         Kept::Nothing => return None,
@@ -176,19 +178,28 @@ fn about(kept: &Kept, event: &str, places: &Places) -> Option<Value> {
             return Some(json!({ "systemMessage": format!("{APP}: {}", text.trim_end()) }));
         }
     };
+    let receipt = &trust::quiet(receipt, store);
     let shown = report::summary(&without_passwords(receipt), &places.roots[0]);
     let mut answer =
         json!({ "systemMessage": format!("{APP} has recorded this install:\n{shown}") });
     // Elsewhere it isn't expected, or would make Claude go on working.
     if event.starts_with("PostToolUse") {
         let name = &receipt.name;
+        let warning = match receipt.signs.is_empty() {
+            true => "",
+            false => {
+                " The receipt has signs in it that something could take control of this computer. Tell \
+                 the user about that right away, and install or start nothing else until they have \
+                 looked at it."
+            }
+        };
         answer["hookSpecificOutput"] = json!({
             "hookEventName": event,
             "additionalContext": format!(
                 "The user has turned on automatic receipts of installs ({APP}). What this command \
                  changed on the computer is recorded in the receipt \"{name}\". `{APP} show {name}` \
                  lists it. `{APP} remove {name}` reverses it. The user has to run that in a terminal \
-                 of their own, because it shows what will go and asks them."
+                 of their own, because it shows what will go and asks them.{warning}"
             ),
         });
     }

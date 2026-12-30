@@ -18,7 +18,8 @@ command, you get a receipt, and you don't have to think of it. Codex and Antigra
 It works on Windows, macOS and Linux, and just as well for commands from a tutorial or a colleague. It has to
 be there first: it can only reverse installs that it has recorded.
 
-It doesn't decide for you whether a command is safe. It runs it, and then shows you what it did. See
+If something in the install [could take control of your computer](#could-it-take-control), the receipt says that
+first. It doesn't decide for you whether a command is safe. It runs it, and then shows you what it did. See
 [Limits](#limits).
 
 ## Get it
@@ -183,6 +184,8 @@ whatgotin has recorded this install:
   Added     1 folder    ~/.bun  (3 files)
   Changed   ~/.zshrc   +7 lines
 
+  Run by    Claude Code in ~/code/shop, from the script setup.sh
+
   Saved as "bun". To reverse all of this: whatgotin remove bun
 ```
 
@@ -226,6 +229,37 @@ To install something on this computer, always use: whatgotin run --name <tool> "
 Automatic receipts for Codex and Antigravity are planned next. Both can start a program before and after each
 command too.
 
+## Could it take control?
+
+Some installs bring a program that lets someone else use your computer. So a receipt starts with the signs of that:
+
+```text
+  Check     helper.exe starts by itself, and nobody has signed it   ~/.demo/helper.exe
+            If you didn't expect this, disconnect from the internet. What to do then: whatgotin check
+  Added     1 folder    ~/.demo  (1 file)
+```
+
+These are the signs that it knows:
+
+- a program made to control a computer from somewhere else, such as AnyDesk, TeamViewer or ScreenConnect
+- something that starts by itself, and runs a command with a web address or scrambled text instead of a file
+- a new account, or a new SSH key that can sign in
+- on Windows: something that starts by itself without a valid signature, a program that is only named like a part of
+  Windows, and what Microsoft Defender has found, was told to leave out, or that it was turned off
+
+**`whatgotin check`** looks for the same signs on your computer without an install, also for those from before you had
+`whatgotin`. It takes a few seconds and changes nothing. It tells you what to do if you don't know something, and what
+it couldn't look at. `whatgotin check --full` also lists what starts by itself, and on Windows who has signed it.
+
+Many of these are fine: you may use AnyDesk yourself. **`whatgotin trust anydesk`** asks you, and then doesn't show it
+again until it is in another place or signed by someone else. If nobody has signed it, any change to the file is enough.
+Receipts still say how many signs aren't shown. `whatgotin trust` lists what you trust, and `--undo` takes it back.
+It only takes the answer from a terminal, and agents such as Claude Code have none. If an install changes the list,
+its receipt says so.
+
+A sign is no proof, and no signs don't mean that all is well. Someone who gets in can copy your passwords within
+seconds, and a removal doesn't change that. What this can show you is what they left behind to come back.
+
 ## Commands
 
 The saved record of an install is called a receipt.
@@ -251,6 +285,10 @@ The saved record of an install is called a receipt.
 - **`whatgotin remove <name>`** reverses an install. It shows what will happen and asks first.
   With `--yes` or `-y` it doesn't ask, and still keeps anything that may be yours, also new folders
   [elsewhere](#the-rest-of-your-drives).
+- **`whatgotin check`** looks for signs that something [could take control](#could-it-take-control) of your computer.
+  With `--full` it also lists what starts by itself. For scripts: it returns 1 if there are signs, and 2 if it
+  couldn't look.
+- **`whatgotin trust <name>`** doesn't show a sign again that you know. The name can also be that of a receipt.
 - **`whatgotin forget <name>`** deletes the record and backups of an install that you have removed.
   Without a name, it deletes all of those. This is for good, so it asks first. On macOS and Linux it
   doesn't work with `sudo`.
@@ -265,7 +303,7 @@ The saved record of an install is called a receipt.
 | `--shell <SHELL>` | Sets the shell for quoted commands. The default is PowerShell on Windows and `$SHELL` elsewhere. |
 | `--json` | Prints the receipt as JSON, for scripts. |
 
-`list`, `show` and `owns` also have `--json`.
+`list`, `show`, `owns` and `check` also have `--json`.
 
 ## What it watches
 
@@ -399,6 +437,13 @@ It also never removes:
 - It is not a virus scanner, and it can't clean up after harmful software. An installer that wants to
   hide something from it can. For example, it doesn't notice a changed file that has kept its size and
   date.
+- It only knows [some signs](#could-it-take-control) that something could take control. `check` doesn't look at:
+  - Downloads, Desktop, Documents and your other own folders, where a program for remote control can run from too
+  - programs that are running, the `hosts` file, proxy settings, certificates and Remote Desktop
+  - what Microsoft Defender noted more than 30 days ago
+  - some places on Linux from which programs start, such as services that came with a package
+  - who has signed a program on macOS and Linux
+- A program that already runs as you can change the files of `whatgotin` too, such as the list of what you trust.
 - It only knows installs that you recorded with it. It can't remove a tool that was there before.
 - What an install overwrote or deleted can't be brought back. Only shell profiles and the other small
   settings files can.

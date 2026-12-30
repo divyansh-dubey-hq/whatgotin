@@ -381,7 +381,7 @@ fn order(step: &Step) -> u8 {
             ItemKind::Service | ItemKind::ScheduledTask | ItemKind::Startup => 2,
             ItemKind::EnvVar(_) => 6,
             ItemKind::RegistryKey => 7,
-            ItemKind::InstalledProgram => 8,
+            ItemKind::InstalledProgram | ItemKind::Account => 8,
         },
         Step::Trash { .. } => 3,
         Step::RestoreFile { .. } | Step::RemoveLines { .. } => 4,

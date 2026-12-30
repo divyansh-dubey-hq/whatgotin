@@ -5,6 +5,7 @@ pub mod ourselves;
 pub mod plan;
 pub mod trash;
 
+use crate::advice;
 use crate::auto;
 use crate::changes::{Changes, Snapshot, hash, look_into_keys, take};
 use crate::held;
@@ -14,6 +15,7 @@ use crate::report::{self, Farewell, print};
 use crate::run::known_names;
 use crate::snapshot::Kind;
 use crate::system::{AS_ADMIN, ItemKind, System, SystemItem, sudo};
+use crate::trust;
 use anyhow::{Context, bail};
 use apply::apply;
 use plan::{KeepReason, Originals, RemovalPlan, Step, Thing, plan};
@@ -129,7 +131,7 @@ pub fn remove(
     let mut agreed = decide(&receipt, &now, &places, &approved, system);
     agreed.note_declined(&declined);
     if agreed.steps.is_empty() {
-        return nothing_to_do(&receipt, &agreed, yes, store);
+        return nothing_to_do(&receipt, &agreed, yes, home, store);
     }
 
     // Someone could have put a link in our folder while the question was open.
@@ -189,7 +191,8 @@ pub fn remove(
     let outcome = apply(
         steps, &places, system, trash, store, &saved_as, &originals, &mut note,
     );
-    print(&report::outcome(&receipt, &last, &outcome, home, farewell))?;
+    let shown = trust::quiet(&receipt, store);
+    print(&report::outcome(&shown, &last, &outcome, home, farewell))?;
     let is_open = last.kept.iter().any(|kept| kept.reason.is_open());
     let is_done = !is_open && outcome.failed.is_empty() && outcome.needed.is_empty();
     if !is_done {
@@ -209,6 +212,7 @@ fn nothing_to_do(
     receipt: &Receipt,
     plan: &RemovalPlan,
     yes: bool,
+    home: &Path,
     store: &Store,
 ) -> anyhow::Result<bool> {
     let name = report::clean(&receipt.name);
@@ -228,6 +232,8 @@ fn nothing_to_do(
         "Took \"{name}\" off the list. Its record and backups are now in {}\n",
         report::clean(&folder.to_string_lossy())
     ))?;
+    let signs = trust::quiet(receipt, store).signs;
+    print(&advice::after_removal(&signs, home))?;
     Ok(true)
 }
 

@@ -490,6 +490,8 @@ impl<'a> Clues<'a> {
             ItemKind::InstalledProgram => self.is_our_program(item),
             // Package managers wait for each other, and what comes with a package has other names.
             ItemKind::Package => true,
+            // Whoever made it, nothing says so.
+            ItemKind::Account => false,
         }
     }
 
@@ -577,7 +579,7 @@ pub fn leads_into(item: &SystemItem, folder: &Path) -> bool {
             item.program_folder().is_some_and(is_its_place)
                 || item.uninstall_command().is_some_and(|c| runs_from_it(&c))
         }
-        ItemKind::RegistryKey | ItemKind::Package => false,
+        ItemKind::RegistryKey | ItemKind::Package | ItemKind::Account => false,
     }
 }
 

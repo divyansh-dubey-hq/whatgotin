@@ -17,6 +17,9 @@ fn save(dir: &Path, name: &str) {
         exit_code: Some(0),
         complete: true,
         recordings: Vec::new(),
+        ran: Vec::new(),
+        signs: Vec::new(),
+        trusted: 0,
         changes: Changes {
             unsure: vec![dir.join("home").join("x")],
             ..Changes::default()

@@ -3,8 +3,8 @@
 //!
 //! When in doubt the answer is yes: that costs a few seconds, and a missed install has no receipt.
 use crate::places::APP;
-use crate::scripts::{self, Around};
-use std::path::Path;
+use crate::scripts::{self, Around, Script};
+use std::path::{Path, PathBuf};
 
 /// How much of the computer a command may change.
 #[derive(
@@ -40,6 +40,8 @@ pub struct Found {
     pub reach: Reach,
     /// Only the commands that install something. The rest of the line says nothing about its name.
     pub about: String,
+    /// The scripts that these commands are in, the outer ones first.
+    pub scripts: Vec<PathBuf>,
 }
 
 /// `around` helps to open the scripts that the line runs.
@@ -47,6 +49,7 @@ pub fn look_at(line: &str, language: Language, around: Option<&Around>) -> Found
     let commands = parse(line, language, 0);
     let mut search = Search {
         about: Vec::new(),
+        scripts: Vec::new(),
         around: around.cloned(),
         files_left: MOST_FILES,
         in_own_python: false,
@@ -64,6 +67,7 @@ pub fn look_at(line: &str, language: Language, around: Option<&Around>) -> Found
     Found {
         reach,
         about: search.about.join("; "),
+        scripts: search.scripts,
     }
 }
 
@@ -74,6 +78,7 @@ const MOST_FILES: usize = 20;
 
 struct Search {
     about: Vec<String>,
+    scripts: Vec<PathBuf>,
     around: Option<Around>,
     files_left: usize,
     /// From here on, `pip` installs into the project.
@@ -489,9 +494,19 @@ fn of_its_scripts(command: &Command, depth: usize, search: &mut Search) -> Reach
         search.files_left -= 1;
     }
     let in_own_python = search.in_own_python;
-    for (text, language) in texts {
+    for Script {
+        file,
+        text,
+        language,
+    } in texts
+    {
         let commands = parse(&text, language, depth + 1);
-        most = most.max(of(&commands, language, depth + 1, search));
+        let place = search.scripts.len();
+        let found = of(&commands, language, depth + 1, search);
+        if found > Reach::Nothing && !search.scripts.contains(&file) {
+            search.scripts.insert(place, file);
+        }
+        most = most.max(found);
         // It ran in a shell of its own.
         search.around = Some(around.clone());
         search.in_own_python = in_own_python;

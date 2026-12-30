@@ -157,6 +157,8 @@ impl Pc {
         let mut command = Command::new(assert_cmd::cargo::cargo_bin(env!("CARGO_PKG_NAME")));
         command
             .env("ENGINE_TEST_ROOT", self.dir.path())
+            // A test has no terminal to type in.
+            .env("ENGINE_TEST_ANSWERS", "1")
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -10,7 +10,9 @@ use crate::listing::Listing;
 use crate::places::{Places, is_inside, path_key};
 use crate::snapshot::{Entry, Files, Kind, list_files, modified_ms};
 use crate::ssh;
-use crate::system::{ItemKind, Scope, System, SystemItem, SystemState, UNKNOWN, same_entry};
+use crate::system::{
+    Commands, ItemKind, Scope, System, SystemItem, SystemState, UNKNOWN, same_entry,
+};
 use serde::{Deserialize, Serialize};
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -34,6 +36,10 @@ pub struct Snapshot {
     pub ssh: ssh::Files,
     /// All that is in some of the registry keys, however deep. `system` has only the upper ones.
     pub keys_inside: KeysInside,
+    /// What the scheduled tasks run. This has a part of its own in the file, because older versions
+    /// didn't write it down.
+    #[serde(skip)]
+    pub tasks: Commands,
 }
 
 /// The keys in a registry key, for each one that was looked into.
@@ -168,11 +174,19 @@ pub fn take(places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
 
 impl Snapshot {
     pub fn to_bytes(&self) -> anyhow::Result<Vec<u8>> {
-        Ok(postcard::to_stdvec(self)?)
+        Ok(postcard::to_extend(
+            &self.tasks,
+            postcard::to_stdvec(self)?,
+        )?)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Snapshot> {
-        Ok(postcard::from_bytes(bytes)?)
+        let (shot, rest): (Snapshot, _) = postcard::take_from_bytes(bytes)?;
+        let tasks = match rest.is_empty() {
+            true => Commands::new(),
+            false => postcard::from_bytes(rest)?,
+        };
+        Ok(Snapshot { tasks, ..shot })
     }
 }
 
@@ -183,7 +197,8 @@ pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow
         Reach::Everything => list_files(places),
         Reach::Settings | Reach::Nothing => Files::default(),
     };
-    let (mut files, state) = rayon::join(list, || system.read());
+    let read = || rayon::join(|| system.read(), || system.commands_of_tasks());
+    let (mut files, (state, tasks)) = rayon::join(list, read);
     let admin = system.is_admin();
     let (mut settings, mut unread) = (BTreeMap::new(), BTreeMap::new());
     for path in &places.settings_files {
@@ -207,6 +222,7 @@ pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow
         unread,
         ssh: ssh::look(places, admin),
         keys_inside: KeysInside::new(),
+        tasks: tasks.unwrap_or_default(),
     })
 }
 

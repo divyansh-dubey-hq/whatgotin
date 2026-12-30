@@ -1,4 +1,5 @@
 //! Turns receipts into text for people.
+use crate::advice;
 use crate::changes::{AddedTree, Changes, Edit, SettingsEdit, split_lines};
 use crate::downloads::{self, Downloads};
 use crate::elsewhere::Elsewhere;
@@ -10,7 +11,7 @@ use crate::secrets::{hide, hide_in_file, without_passwords};
 use crate::snapshot::{Entry, Kind};
 use crate::ssh::{self, Difference};
 use crate::system::{ItemKind, Scope, SystemItem, UNKNOWN, cron, split_command};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -46,15 +47,20 @@ pub fn summary(r: &Receipt, home: &Path) -> String {
         Some(code) => format!("  The installer reported a problem (exit code {code}).\n"),
     };
     // The name comes last, below an empty line.
-    let space = MOST_IN_SUMMARY - 2 - problem.lines().count();
+    let signs = advice::rows(&r.signs, r.trusted, home);
+    let who: Vec<Row> = ran_by(r, home).into_iter().collect();
+    let taken = 2 + problem.lines().count() + signs.len() + who.len();
+    let space = MOST_IN_SUMMARY.saturating_sub(taken);
     let for_ssh = ssh_lines(&c.ssh, home, usize::MAX).len();
     let others = rows_within(r, home, space.saturating_sub(for_ssh));
-    let warning = ssh_rows(&c.ssh, home, space - others.len());
+    // A few lines too many are better than a new key without its name.
+    let warning = ssh_rows(&c.ssh, home, space.saturating_sub(others.len()).max(5));
 
-    let mut text = table(&warning) + &table(&others);
+    let mut text = table(&signs) + &table(&warning) + &table(&others);
     if text.is_empty() {
         text += "  No changes found.\n";
     }
+    text += &table(&who);
     text += &problem;
     text += &format!("\n  Saved as \"{name}\".");
     let only_shown = ["Unsure", "Elsewhere", ""];
@@ -64,15 +70,61 @@ pub fn summary(r: &Receipt, home: &Path) -> String {
         let is_whole = c.changed.is_empty() && c.items_changed.is_empty() && c.ssh.is_empty();
         let is_whole = is_whole && c.elsewhere.others() == 0 && c.elsewhere.too_slow.is_empty();
         let all = is_whole && c.closed.is_empty() && taken_away(c).is_empty();
-        let what = if all { "all of this" } else { "the rest" };
+        let what = match all {
+            // Nobody can take back what someone did with that.
+            true if !r.signs.is_empty() => "what it changed",
+            true => "all of this",
+            false => "the rest",
+        };
         text += &format!(" To reverse {what}: {APP} remove {name}");
     }
     text + "\n"
 }
 
-/// What changed in the files for SSH, if anything did. For people who asked for JSON.
+/// The signs that something could take control, and what changed in the files for SSH. For people who
+/// asked for JSON.
 pub fn warning(r: &Receipt, home: &Path) -> String {
-    table(&ssh_rows(&r.changes.ssh, home, MOST_IN_SUMMARY))
+    table(&advice::rows(&r.signs, r.trusted, home))
+        + &table(&ssh_rows(&r.changes.ssh, home, MOST_IN_SUMMARY))
+}
+
+/// Who ran it, if it wasn't you, and from where.
+fn ran_by(r: &Receipt, home: &Path) -> Option<Row> {
+    let mut line = clean(r.by.as_ref()?);
+    let mut folders: Vec<&PathBuf> = r.ran.iter().filter_map(|ran| ran.folder.as_ref()).collect();
+    folders.dedup();
+    if let Some(folder) = folders.first() {
+        line += &format!(" in {}", tilde(folder, home));
+    }
+    let scripts: BTreeSet<&PathBuf> = r.ran.iter().flat_map(|ran| &ran.scripts).collect();
+    let first = r.ran.iter().find_map(|ran| ran.scripts.first());
+    if let Some(script) = first {
+        let name = script.strip_prefix(folders.first().map_or(home, |folder| folder));
+        line += &match name {
+            Ok(name) => format!(", from the script {}", clean(&name.to_string_lossy())),
+            Err(_) => format!(", from the script {}", tilde(script, home)),
+        };
+    }
+    let more = scripts.len().saturating_sub(1) + folders.len().saturating_sub(1);
+    if more > 0 {
+        line += &format!(", and {more} more");
+    }
+    Some(("Run by", line))
+}
+
+/// Every folder that something ran in, and every script.
+fn where_it_ran(r: &Receipt, home: &Path) -> Vec<String> {
+    let mut lines = Vec::new();
+    for ran in &r.ran {
+        let folder = ran.folder.iter().map(|folder| tilde(folder, home));
+        let script = |file: &PathBuf| format!("the script {}", tilde(file, home));
+        for line in folder.chain(ran.scripts.iter().map(script)) {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    lines
 }
 
 pub fn table(rows: &[Row]) -> String {
@@ -91,7 +143,7 @@ fn ssh_rows(changes: &ssh::Changes, home: &Path, space: usize) -> Vec<Row> {
 /// the files matter more than another key.
 fn ssh_lines(changes: &ssh::Changes, home: &Path, space: usize) -> Vec<String> {
     let notes = ssh_notes(changes.files.iter().map(|file| file.path.as_path()));
-    let space = space - notes.len();
+    let space = space.saturating_sub(notes.len());
     for (most, others_too) in [(3, true), (2, true), (2, false), (1, false), (0, false)] {
         let [mut lines, others] = ssh_files(changes, home, Some(most));
         let needed = if others_too {
@@ -206,7 +258,7 @@ fn key_line(line: &str) -> String {
 }
 
 /// Public keys are long. All of one kind start the same, and the end says whose it is.
-fn cut_middle(line: &str, start: usize, end: usize) -> String {
+pub fn cut_middle(line: &str, start: usize, end: usize) -> String {
     let letters: Vec<char> = line.chars().collect();
     if letters.len() <= start + "...".len() + end {
         return line.to_string();
@@ -488,7 +540,9 @@ fn not_checked(c: &Changes) -> String {
 }
 
 /// At most `max` lines, the last one being a count of the others.
+/// Always leaves one line, because nothing may be left out without a word.
 pub fn shorten(mut lines: Vec<String>, max: usize) -> Vec<String> {
+    let max = max.max(1);
     if lines.len() > max {
         let more = lines.len() - (max - 1);
         lines.truncate(max - 1);
@@ -539,6 +593,7 @@ pub fn full(r: &Receipt, home: &Path) -> String {
     };
     let path_entry = |(scope, entry): &(Scope, String)| for_whom(*scope, entry);
 
+    section("Could take control", advice::all(&r.signs, home));
     let mut ssh = ssh_files(&c.ssh, home, None).concat();
     ssh.extend(ssh_notes(
         c.ssh.files.iter().map(|file| file.path.as_path()),
@@ -548,6 +603,7 @@ pub fn full(r: &Receipt, home: &Path) -> String {
         "Commands",
         r.commands.iter().map(|c| clean_line(c)).collect(),
     );
+    section("Ran in", where_it_ran(r, home));
     let added = c.added.iter().flat_map(|t| &t.entries);
     section("Added", added.map(entry).collect());
     for edit in &c.settings {
@@ -640,6 +696,8 @@ pub fn lines_of(edit: &SettingsEdit) -> Vec<String> {
 /// path of your home folder, and the names of files that may be your own work.
 pub fn markdown(r: &Receipt, home: &Path) -> String {
     let mut r = without_passwords(r);
+    // Your own projects.
+    r.ran.clear();
     let brief = rows_within(&r, home, MOST_IN_SUMMARY);
     let elsewhere = &mut r.changes.elsewhere;
     for list in [
@@ -649,7 +707,9 @@ pub fn markdown(r: &Receipt, home: &Path) -> String {
     ] {
         list.clear();
     }
-    let mut brief = table(&ssh_rows(&r.changes.ssh, home, MOST_IN_SUMMARY)) + &table(&brief);
+    let signs = table(&advice::rows(&r.signs, r.trusted, home));
+    let mut brief =
+        signs + &table(&ssh_rows(&r.changes.ssh, home, MOST_IN_SUMMARY)) + &table(&brief);
     if brief.is_empty() {
         brief += "  No changes found.\n";
     }
@@ -748,7 +808,7 @@ fn item_line(item: &SystemItem) -> String {
     format!("{}: {id}", kind_name(item.kind))
 }
 
-fn kind_name(kind: ItemKind) -> &'static str {
+pub fn kind_name(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::EnvVar(_) => "environment variable",
         ItemKind::Service => "service",
@@ -757,6 +817,7 @@ fn kind_name(kind: ItemKind) -> &'static str {
         ItemKind::InstalledProgram => "program",
         ItemKind::RegistryKey => "registry key",
         ItemKind::Package => "package",
+        ItemKind::Account => "account",
     }
 }
 
@@ -1121,7 +1182,8 @@ pub fn outcome(
     let trash = in_the_trash(&outcome.done, r);
     let lost = taken_away(&r.changes);
     let too_slow = &r.changes.elsewhere.too_slow;
-    if kept.is_empty() && lost.is_empty() && r.complete && too_slow.is_empty() {
+    let is_calm = r.complete && too_slow.is_empty() && r.signs.is_empty();
+    if kept.is_empty() && lost.is_empty() && is_calm {
         text += &format!("Completely removed \"{name}\".\n{trash}");
     } else {
         text += &format!("Removed \"{name}\".\n{trash}{kept}");
@@ -1138,6 +1200,7 @@ pub fn outcome(
         text += &format!("\n{top} {TOO_SLOW}, so there may be something left on it.\n");
     }
     text += &not_touched(plan);
+    text += &advice::after_removal(&r.signs, home);
     let Some(Farewell {
         records,
         is_still_there,
@@ -1279,7 +1342,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// For lines of a file and for commands, where spaces can mean something.
-fn clean_line(text: &str) -> String {
+pub fn clean_line(text: &str) -> String {
     let spaces = |n| format!("[{n} spaces]");
     visible(text.replace('\t', " ").trim_end(), 16, spaces)
 }
@@ -1384,7 +1447,8 @@ pub fn ago(then_ms: i64, now_ms: i64) -> String {
 mod tests {
     use super::*;
     use crate::changes::{AddedTree, Changes, ItemChange, SettingsEdit};
-    use crate::receipt::FORMAT;
+    use crate::control::{self, Sign};
+    use crate::receipt::{FORMAT, Ran};
     use crate::snapshot::{Entry, Kind};
     use crate::system::{ItemKind, Scope, SystemItem};
     use std::path::PathBuf;
@@ -1435,6 +1499,9 @@ mod tests {
             exit_code: Some(0),
             complete: true,
             recordings: Vec::new(),
+            ran: Vec::new(),
+            signs: Vec::new(),
+            trusted: 0,
             changes,
         }
     }
@@ -1733,6 +1800,35 @@ mod tests {
         assert!(s.contains("40 folders  (820 files, 820 KB)"), "{s}");
         assert!(s.contains("Changed   9 settings files"), "{s}");
         assert!(s.contains("Unsure    57 changes"), "{s}");
+
+        // Signs come first, and nothing else that matters is lost for them.
+        let sign = |n: usize| Sign {
+            kind: control::Kind::Unsigned,
+            name: format!("demo{n}.exe"),
+            place: format!("C:/{}/demo{n}.exe", "long ".repeat(2000)),
+            signer: None,
+            mark: None,
+        };
+        r.signs = (0..5).map(sign).collect();
+        r.trusted = 2;
+        r.by = Some("Claude Code".into());
+        r.ran = vec![Ran {
+            folder: Some(home().join("code")),
+            scripts: vec![home().join("code/setup.sh")],
+        }];
+        r.complete = false;
+        let s = summary(&r, &home());
+        assert!(
+            s.starts_with("  Check     demo0.exe starts by itself"),
+            "{s}"
+        );
+        assert!(s.contains("and 3 more signs") && s.contains("2 signs that you trust"));
+        assert!(s.contains("authorized_keys   changed, +200 lines"), "{s}");
+        assert!(s.contains("Run by    Claude Code in ~/code, from the script setup.sh"));
+        assert!(s.contains("40 folders  (820 files, 820 KB)"), "{s}");
+        assert!(s.contains("was interrupted"), "{s}");
+        assert!(s.lines().count() <= 22, "{s}");
+        assert!(s.lines().all(|line| line.chars().count() < 300), "{s}");
     }
 
     fn ssh_file(name: &str, new_lines: usize) -> ssh::Change {

@@ -73,6 +73,9 @@ impl Pc {
             exit_code: Some(0),
             complete: true,
             recordings: Vec::new(),
+            ran: Vec::new(),
+            signs: Vec::new(),
+            trusted: 0,
             changes,
         }
     }
