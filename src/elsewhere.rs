@@ -1,7 +1,7 @@
 //! What changed outside of the watched places during an install. Nobody can tell who did that, and your
 //! own work is there too. So all of it is shown, and only a completely new folder can go.
 use crate::belongs::{is_called, is_in_list, is_noisy, leads_into};
-use crate::changes::{AddedTree, Edit, Own, SettingsEdit, Snapshot, copies};
+use crate::changes::{AddedTree, Changes, Edit, Own, SettingsEdit, Snapshot, copies};
 use crate::places::{Places, is_inside};
 use crate::system::{ItemKind, Scope, SystemItem};
 use serde::{Deserialize, Serialize};
@@ -133,12 +133,30 @@ impl<'a> Clues<'a> {
         let is_new = |entry: &&(Scope, String)| copies(&old.path, entry) == 0;
         let path = new.path.iter().filter(is_new);
         let items = new.items.difference(&old.items);
-        let edits = settings.iter().flat_map(|file| &file.edits);
-        let line = |edit: &Edit| String::from_utf8_lossy(&edit.added).replace('\\', "/");
         Clues {
             path: path.map(|(_, entry)| entry.as_str()).collect(),
             items: items.filter(|item| old.looked_for(item)).collect(),
-            lines: edits.map(line).collect(),
+            lines: new_lines(settings).collect(),
+        }
+    }
+
+    /// The same from a receipt. What starts by itself could be yours too, so that only counts if it
+    /// `has_its_name`.
+    pub fn in_receipt(
+        changes: &'a Changes,
+        has_its_name: impl Fn(&SystemItem) -> bool,
+        home: &Path,
+    ) -> Clues<'a> {
+        let items = changes.items_added.iter().filter(|item| match item.kind {
+            ItemKind::Startup | ItemKind::Service | ItemKind::ScheduledTask => has_its_name(item),
+            _ => true,
+        });
+        Clues {
+            path: changes.path_added.iter().map(|(_, e)| e.as_str()).collect(),
+            items: items.collect(),
+            lines: new_lines(&changes.settings)
+                .map(|text| with_whole_home(&text, home))
+                .collect(),
         }
     }
 
@@ -153,16 +171,40 @@ impl<'a> Clues<'a> {
 
     pub fn lead_into(&self, folder: &Path) -> bool {
         let text = folder.to_string_lossy().replace('\\', "/");
-        // `/data/sdk-2` is another folder.
-        let is_whole = |after: &str| !after.starts_with(|c: char| c.is_alphanumeric() || c == '-');
-        let names_it = |line: &String| {
-            let mut places = line.match_indices(&text);
-            places.any(|(at, _)| is_whole(&line[at + text.len()..]))
-        };
+        let names_it = |line: &String| names_path(line, &text);
         self.path.iter().any(|entry| is_in_list(entry, folder))
             || self.items.iter().any(|item| leads_into(item, folder))
             || self.lines.iter().any(names_it)
     }
+}
+
+/// Whether this path is somewhere in the text. `/data/sdk-2` is another one than `/data/sdk`.
+pub fn names_path(text: &str, path: &str) -> bool {
+    let is_whole = |after: &str| !after.starts_with(|c: char| c.is_alphanumeric() || c == '-');
+    let mut places = text.match_indices(path);
+    places.any(|(at, _)| is_whole(&text[at + path.len()..]))
+}
+
+fn new_lines(settings: &[SettingsEdit]) -> impl Iterator<Item = String> {
+    let edits = settings.iter().flat_map(|file| &file.edits);
+    edits.map(|edit: &Edit| String::from_utf8_lossy(&edit.added).replace('\\', "/"))
+}
+
+/// Most lines in a shell profile say `$HOME/.cargo` or `~/.cargo`.
+fn with_whole_home(text: &str, home: &Path) -> String {
+    let home = home.to_string_lossy().replace('\\', "/") + "/";
+    let ways = [
+        "$HOME/",
+        "${HOME}/",
+        "$env:USERPROFILE/",
+        "%USERPROFILE%/",
+        "~/",
+    ];
+    let mut text = text.to_string();
+    for way in ways {
+        text = text.replace(way, &home);
+    }
+    text
 }
 
 #[cfg(test)]

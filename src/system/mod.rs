@@ -1,20 +1,25 @@
 //! PATH, services, installed programs and other settings that aren't plain files.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+pub mod accounts;
 pub mod cron;
+mod defender;
 mod fake;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod signature;
 pub mod sudo;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
+pub use defender::{Protection, still_so, time_in_words};
 pub use fake::{FakePackage, FakeSystem};
 #[cfg(target_os = "linux")]
 pub use linux::{RealSystem, drives};
@@ -38,7 +43,25 @@ pub enum ItemKind {
     InstalledProgram,
     RegistryKey,
     Package,
+    /// Someone who can sign in. The value says if that is an administrator.
+    Account,
 }
+
+/// Whose signature a program has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Signature {
+    By(String),
+    /// It has none.
+    Nobody,
+    /// It has one, but this computer doesn't accept it. The file could have been changed later, or
+    /// someone made the signature up.
+    Doubtful,
+    /// This system has no signatures that we could look at, or the file can't be read.
+    Unknown,
+}
+
+/// The scheduled tasks of Windows by name, and the commands of each.
+pub type Commands = BTreeMap<String, BTreeSet<String>>;
 
 /// The value of something that is there but couldn't be read.
 pub const UNKNOWN: &str = "\u{fffd}";
@@ -71,10 +94,25 @@ impl SystemItem {
         (self.kind == ItemKind::InstalledProgram && !folder.is_empty()).then_some(folder)
     }
 
+    pub fn starts_by_itself(&self) -> bool {
+        [
+            ItemKind::Service,
+            ItemKind::ScheduledTask,
+            ItemKind::Startup,
+        ]
+        .contains(&self.kind)
+    }
+
+    /// Its command is in its name, and goes to a shell.
+    pub fn is_of_cron(&self) -> bool {
+        self.kind == ItemKind::ScheduledTask && cron::line_of(&self.id).is_some()
+    }
+
     /// Whether changing this affects everyone who uses the computer.
     pub fn needs_admin(&self) -> bool {
         match self.kind {
             ItemKind::EnvVar(scope) => scope == Scope::Machine,
+            ItemKind::Account => true,
             ItemKind::Service => !self.id.starts_with("user:"),
             ItemKind::ScheduledTask => cron::line_of(&self.id).is_some_and(|(_, of_root)| of_root),
             ItemKind::Package => !self.id.starts_with("brew:") && !self.id.starts_with("cask:"),
@@ -94,10 +132,13 @@ pub struct SystemState {
 
 impl SystemState {
     /// Whether this look would have found the item, had it been there. Older versions didn't look at
-    /// apps from the Microsoft Store, and each Windows has some.
+    /// apps from the Microsoft Store or at accounts, and each computer has some.
     pub fn looked_for(&self, item: &SystemItem) -> bool {
         let is_store_app = |item: &SystemItem| item.id.starts_with(STORE);
-        !is_store_app(item) || self.items.iter().any(is_store_app)
+        let is_account = |item: &SystemItem| item.kind == ItemKind::Account;
+        [&is_store_app as &dyn Fn(&SystemItem) -> bool, &is_account]
+            .iter()
+            .all(|is_one| !is_one(item) || self.items.iter().any(is_one))
     }
 }
 
@@ -149,6 +190,32 @@ pub trait System: Sync {
     /// Files, or whole folders, that this needs for as long as it is installed.
     fn package_files(&self, _item: &SystemItem) -> Vec<PathBuf> {
         Vec::new()
+    }
+    /// What all scheduled tasks run. `None` if we couldn't find out. Only for Windows: a job of cron has
+    /// its command in its name.
+    fn commands_of_tasks(&self) -> Option<Commands> {
+        Some(Commands::new())
+    }
+    /// The program behind each service that is only a part of another one, by the name of the service.
+    fn commands_of_services(&self, _state: &SystemState) -> Commands {
+        Commands::new()
+    }
+    /// Names of accounts that are no news: yours, and the one that every system has.
+    fn you(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// All that starts without anyone asking for it. The value is the whole command, as far as the system
+    /// says it.
+    fn starts(&self, state: &SystemState, tasks: &Commands) -> Vec<SystemItem> {
+        with_commands(state, tasks)
+    }
+    fn signature(&self, _program: &Path) -> Signature {
+        Signature::Unknown
+    }
+    /// What happened to the virus scanner of the system in the last so many milliseconds. `None` if we
+    /// couldn't find out.
+    fn protection(&self, _within_ms: i64) -> Option<Vec<Protection>> {
+        Some(Vec::new())
     }
     /// Settings files that the package manager still keeps track of after removing the package.
     fn package_settings(&self, _item: &SystemItem) -> Vec<PathBuf> {
@@ -225,7 +292,7 @@ fn variable(name: &str) -> Option<String> {
     }
 }
 
-fn windows_folder() -> String {
+pub fn windows_folder() -> String {
     #[cfg(windows)]
     if let Some(folder) = windows::system_folder().parent().and_then(Path::to_str)
         && folder.as_bytes().get(1) == Some(&b':')
@@ -240,7 +307,7 @@ pub fn may_remove_path_entry(entry: &str) -> bool {
     !entry.trim().is_empty() && !is_in_windows_folder(entry)
 }
 
-fn is_in_windows_folder(path: &str) -> bool {
+pub fn is_in_windows_folder(path: &str) -> bool {
     let path = expand(path).trim().to_lowercase().replace('/', "\\");
     let path = path.trim_start_matches('"');
     let path = path.strip_prefix(r"\??\").unwrap_or(path);
@@ -359,6 +426,8 @@ pub fn may_remove_item(item: &SystemItem) -> bool {
         ItemKind::Service => may_remove_service(item),
         ItemKind::ScheduledTask => !item.id.to_lowercase().starts_with(r"\microsoft\"),
         ItemKind::Startup => !item.id.contains("/com.apple."),
+        // Someone's files go with it.
+        ItemKind::Account => false,
         ItemKind::Package => match item.id.split_once(':') {
             Some(("brew" | "cask", _)) | None => true,
             Some((_, name)) => {
@@ -443,10 +512,86 @@ pub fn has_whole_path(program: &str) -> bool {
 fn program_in_task(xml: &str) -> Option<String> {
     let (_, rest) = xml.split_once("<Command>")?;
     let (program, _) = rest.split_once("</Command>")?;
-    let program = program.replace("&quot;", "\"").replace("&apos;", "'");
-    let program = program.replace("&lt;", "<").replace("&gt;", ">");
-    let program = program.replace("&amp;", "&");
+    let program = plain_xml(program);
     Some(format!("\"{}\"", program.trim().trim_matches('"')))
+}
+
+fn plain_xml(text: &str) -> String {
+    let text = text.replace("&quot;", "\"").replace("&apos;", "'");
+    let text = text.replace("&lt;", "<").replace("&gt;", ">");
+    text.replace("&amp;", "&")
+}
+
+/// All that starts by itself, one for each command. If we know no more about one, it stays as it is.
+fn with_commands(state: &SystemState, tasks: &Commands) -> Vec<SystemItem> {
+    let items = state.items.iter().filter(|item| item.starts_by_itself());
+    let mut all = Vec::new();
+    for item in items {
+        let has_more = [ItemKind::ScheduledTask, ItemKind::Service].contains(&item.kind);
+        let commands = tasks.get(&item.id).filter(|_| has_more);
+        match commands.filter(|commands| !commands.is_empty()) {
+            Some(commands) => all.extend(commands.iter().map(|command| SystemItem {
+                value: command.clone(),
+                ..item.clone()
+            })),
+            None => all.push(item.clone()),
+        }
+    }
+    all
+}
+
+/// Reads the list of all scheduled tasks. A task can also name a part of a program that is written down in
+/// the registry, by a number. `part` says which commands that can be.
+#[allow(dead_code)]
+fn commands_in(xml: &str, part: impl Fn(&str) -> Vec<String>) -> Commands {
+    let mut all = Commands::new();
+    let xml = without_data(xml);
+    // Now `<` is always written as `&lt;` inside of a task. It could still have a note in it that looks
+    // like the name of the next one.
+    let mut tasks: Vec<(&str, String)> = Vec::new();
+    for task in xml.split("<!-- \\").skip(1) {
+        let (name, rest) = task.split_once(" -->").unwrap_or((task, ""));
+        let is_one = ["<?xml", "<Task"]
+            .iter()
+            .any(|start| rest.trim_start().starts_with(start));
+        match tasks.last_mut().filter(|_| !is_one) {
+            Some((_, last)) => last.push_str(rest),
+            None => tasks.push((name, rest.into())),
+        }
+    }
+    for (name, rest) in &tasks {
+        let commands = all.entry(format!("\\{}", plain_xml(name))).or_default();
+        for number in rest.split("<ClassId>").skip(1) {
+            let number = number.split("</ClassId>").next().unwrap_or_default();
+            let known = part(number);
+            match known.is_empty() {
+                true => drop(commands.insert(number.into())),
+                false => commands.extend(known),
+            }
+        }
+        for action in rest.split("<Exec").skip(1) {
+            let action = action.split("</Exec>").next().unwrap_or_default();
+            let Some(program) = program_in_task(action) else {
+                continue;
+            };
+            let words = action.split_once("<Arguments>");
+            let words = words.and_then(|(_, rest)| rest.split_once("</Arguments>"));
+            let words = plain_xml(words.map_or("", |(words, _)| words));
+            let command = format!("{program} {}", words.trim());
+            commands.insert(command.trim_end().into());
+        }
+    }
+    all
+}
+
+/// A task can hold any data for its own program, and that could look like a command.
+fn without_data(xml: &str) -> String {
+    let (mut plain, mut rest) = (String::new(), xml);
+    while let Some((before, after)) = rest.split_once("<![CDATA[") {
+        plain += before;
+        rest = after.split_once("]]>").map_or("", |(_, after)| after);
+    }
+    plain + rest
 }
 
 /// The program that a Windows service runs. Without quotes, a path with spaces can end at any of
@@ -892,6 +1037,33 @@ mod tests {
     }
 
     #[test]
+    fn finds_every_command_in_the_list_of_tasks() {
+        let list = "<?xml version=\"1.0\"?>\n<Tasks>\n<!-- \\A &amp; B -->\n<Task><Actions>\
+                    <Exec id=\"x\"><Command>C:\\a b\\x.exe</Command><Arguments>--one &lt;2></Arguments></Exec>\
+                    <Exec><Command>y.exe</Command></Exec></Actions></Task>\n\n<!-- \\Folder\\Part -->\n\
+                    <Task><Actions><ComHandler><ClassId>{1}</ClassId></ComHandler><ComHandler>\
+                    <ClassId>{2}</ClassId></ComHandler></Actions></Task>\n<!-- \\Empty -->\n<Task></Task></Tasks>";
+        let part = |number: &str| match number {
+            "{1}" => vec!["\"part.dll\"".to_string()],
+            _ => Vec::new(),
+        };
+        let found = commands_in(list, part);
+        let of = |name: &str| found[name].iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(found.len(), 3);
+        let expected = [r#""C:\a b\x.exe" --one <2>"#, r#""y.exe""#];
+        assert_eq!(of(r"\A & B"), expected);
+        assert_eq!(of(r"\Folder\Part"), [r#""part.dll""#, "{2}"]);
+        assert_eq!(of(r"\Empty"), [""; 0]);
+
+        // It could pretend that the rest belongs to a task that isn't there.
+        let list = r"<!-- \Job --><Task><Data><![CDATA[<!-- \No --><Task>]]></Data><!-- \No -->
+                     <Actions><Exec><Command>z.exe</Command></Exec></Actions></Task>";
+        let found = commands_in(list, part);
+        assert_eq!(found.len(), 1);
+        assert!(found[r"\Job"].contains("\"z.exe\""), "{found:?}");
+    }
+
+    #[test]
     fn finds_the_program_of_a_scheduled_task() {
         let xml = |program: &str| {
             format!("<Actions><Exec><Command>{program}</Command><Arguments>/c</Arguments></Exec>")
@@ -1124,24 +1296,22 @@ mod tests {
     fn windows_can_put_a_task_and_a_service_back() {
         crate::test_support::only_on_github();
         let program = r"C:\Program Files\engine-test\x.exe";
+        // Not every alphabet of Windows has all of these, and `cmd` must not read any of them.
+        let name = "engine-test %OS% & 測試 é!";
         let task = [
-            "/create",
-            "/tn",
-            "engine-test",
-            "/tr",
-            "cmd",
-            "/sc",
-            "once",
-            "/st",
-            "00:00",
+            "/create", "/tn", name, "/tr", "cmd", "/sc", "once", "/st", "00:00",
         ];
         run("schtasks", &[&task[..], &["/f"]].concat()).unwrap();
         run("sc.exe", &["create", "engine-test", "binPath=", program]).unwrap();
         let task = SystemItem {
             kind: ItemKind::ScheduledTask,
-            id: r"\engine-test".into(),
+            id: format!(r"\{name}"),
             value: String::new(),
         };
+        let runs = RealSystem.task_program(&task);
+        assert_eq!(runs.as_deref(), Some("\"cmd\""));
+        let all = RealSystem.commands_of_tasks().unwrap();
+        assert!(all[&task.id].contains("\"cmd\""), "{all:?}");
         let service = SystemItem {
             kind: ItemKind::Service,
             id: "engine-test".into(),
@@ -1156,7 +1326,7 @@ mod tests {
         }
         let saved = |name: &str| backup.path().join(name).to_string_lossy().into_owned();
         let xml = saved("task-1.xml");
-        run("schtasks", &["/create", "/tn", "engine-test", "/xml", &xml]).unwrap();
+        run("schtasks", &["/create", "/tn", name, "/xml", &xml]).unwrap();
         run("reg", &["import", &saved("registry-1.reg")]).unwrap();
         assert!(is_there(&task) && is_there(&service));
         RealSystem.remove_item(&task, backup.path()).unwrap();

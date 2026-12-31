@@ -18,7 +18,8 @@ command, you get a receipt, and you don't have to think of it. Codex and Antigra
 It works on Windows, macOS and Linux, and just as well for commands from a tutorial or a colleague. It has to
 be there first: it can only reverse installs that it has recorded.
 
-It doesn't decide for you whether a command is safe. It runs it, and then shows you what it did. See
+If something in the install [could take control of your computer](#could-it-take-control), the receipt says that
+first. It doesn't decide for you whether a command is safe. It runs it, and then shows you what it did. See
 [Limits](#limits).
 
 ## Get it
@@ -40,8 +41,8 @@ curl -fsSL https://github.com/divyansh-dubey-hq/whatgotin/releases/latest/downlo
 
 Yes, that is exactly the kind of command this page is about. So here is what it does: it downloads the
 newest release for your system, compares its checksum, and starts `whatgotin setup`. That shows you what it
-will change, and asks first. The scripts are short, so read them if you like: [`install.ps1`](install.ps1)
-and [`install.sh`](install.sh).
+will change, and asks first. Without a terminal, for example on a build server, there is nobody to ask, so it goes
+ahead. The scripts are short, so read them if you like: [`install.ps1`](install.ps1) and [`install.sh`](install.sh).
 
 ```text
 whatgotin isn't set up on this computer yet.
@@ -183,10 +184,13 @@ whatgotin has recorded this install:
   Added     1 folder    ~/.bun  (3 files)
   Changed   ~/.zshrc   +7 lines
 
+  Run by    Claude Code in ~/code/shop, from the script setup.sh
+
   Saved as "bun". To reverse all of this: whatgotin remove bun
 ```
 
-- **It never changes a command, never stops one, and never answers a question about permissions for you.**
+- **It never changes a command, and never answers a question about permissions for you.** It only stops one if you
+  turn that on, and then only for [a few clear signs](#stop-it-before-it-runs).
 - `whatgotin auto on` shows what it will add to `~/.claude/settings.json`, and asks first. `whatgotin auto off`
   takes exactly that out again, and `whatgotin auto` tells you whether it's on.
 - Claude only hears the name of the receipt, which comes from its own command. It doesn't get names of files
@@ -226,6 +230,88 @@ To install something on this computer, always use: whatgotin run --name <tool> "
 Automatic receipts for Codex and Antigravity are planned next. Both can start a program before and after each
 command too.
 
+## Could it take control?
+
+Some installs bring a program that lets someone else use your computer. So a receipt starts with the signs of that:
+
+```text
+  Check     helper.exe starts by itself, and nobody has signed it   ~/.demo/helper.exe
+            If you didn't expect this, disconnect from the internet. What to do then: whatgotin check
+  Added     1 folder    ~/.demo  (1 file)
+```
+
+These are the signs that it knows:
+
+- a program made to control a computer from somewhere else, such as AnyDesk, TeamViewer or ScreenConnect
+- something that starts by itself, with a web address or scrambled text in its command
+- a new account, or a new SSH key that can sign in
+- on Windows: a program that starts by itself without a valid signature, or is only named like a part of Windows, and
+  what Microsoft Defender has found, was told to leave out, or that it was turned off
+
+A script that starts by itself, such as `backup.cmd`, is shown too, but not as such a sign: hardly any script is signed,
+and many people have some of their own.
+
+A receipt also has these signs if something that was there before runs another program now. If something new starts by
+itself and `whatgotin` can't tell what it runs, the receipt says that too.
+
+**`whatgotin check`** looks for the same signs on your computer without an install, also for those from before you had
+`whatgotin`. It takes a few seconds and changes nothing. It tells you what to do if you don't know something, and what
+it couldn't look at. `whatgotin check --full` also lists what starts by itself, and on Windows who has signed it.
+
+Many of these are fine: you may use AnyDesk yourself. **`whatgotin trust anydesk`** asks you, and then doesn't show it
+again until it is in another place or signed by someone else. If nobody has signed it, any change to the file is enough.
+If Microsoft Defender finds something again, you always see that. Receipts still say how many signs aren't shown.
+`whatgotin trust` lists what you trust, and `--undo` takes it back. It only takes the answer from a terminal, and the
+commands that Claude Code runs usually have none. If an install changes the list, its receipt says so.
+
+A sign is no proof, and no signs don't mean that all is well. Someone who gets in can copy your passwords within
+seconds, and a removal doesn't change that. What this can show you is what they left behind to come back.
+
+### Stop it before it runs
+
+All of this comes after an install. In Claude Code, `whatgotin` can also look before it. This is off unless you turn
+it on, and it needs the [automatic receipts](#automatic-receipts-in-claude-code):
+
+```sh
+whatgotin auto block on
+```
+
+From then on, it reads each command before Claude Code runs it, and the scripts that it starts. It stops the command if
+one of them would:
+
+- turn off a protection: Microsoft Defender, the firewall, the question before a program gets admin rights,
+  Gatekeeper, SELinux or AppArmor
+- install, download or start a program for remote control, or open Remote Desktop
+- let someone sign in with a new SSH key, or give an account admin rights
+- run scrambled text
+
+```text
+whatgotin has stopped a command before it ran. It would:
+
+  - turn off the firewall
+    Command   ufw disable
+    In        ~/app/setup.sh
+```
+
+Claude hears why, and that it shouldn't try another way. If you do want it, run it yourself in a terminal.
+`whatgotin auto block off` ends all this. It asks you first. If Claude Code tries that itself, it is stopped too.
+
+It only knows what is written there. These go by without a word:
+
+- what a script hides, downloads or puts together while it runs. `curl ... | sh` goes by too, because many good tools
+  are installed that way
+- what a script only does if it is asked to, for example with `./firewall.sh off`
+- what a program or a package does without saying so, such as the install scripts of what `npm install` gets
+- what runs in a container or on another computer, what you run yourself, and what other agents run
+- scripts of programs that are installed already, in places such as `~/.nvm`, `node_modules` or `/usr`. Those in
+  `~/.claude` are read
+- what comes after the first 200,000 bytes of a script, and scripts that aren't plain text
+- what Linux in Windows runs, for example with `wsl ./setup.sh`
+- files that Claude Code writes without a command, such as a new line in the list of SSH keys
+- an agent that is set on getting around this, for example by editing the settings of Claude Code
+
+So this isn't a virus scanner, and a command that goes by can still do harm.
+
 ## Commands
 
 The saved record of an install is called a receipt.
@@ -239,6 +325,8 @@ The saved record of an install is called a receipt.
   belongs together. `start` can have a `--name`.
 - **`whatgotin auto on`** records what [Claude Code installs](#automatic-receipts-in-claude-code), and
   `whatgotin auto off` ends that.
+- **`whatgotin auto block on`** also [stops a command before it runs](#stop-it-before-it-runs), on a few clear signs
+  that it would hand over your computer. `whatgotin auto block off` ends that.
 - **`whatgotin finish`** saves the receipt of an install that was cut off, for example by a restart.
   With `--discard` it throws the unfinished record away instead, and removes nothing.
 - **`whatgotin list`** lists your receipts.
@@ -249,8 +337,12 @@ The saved record of an install is called a receipt.
 - **`whatgotin owns <path>`** says which install a file or folder came from. For a shell profile, such as
   `whatgotin owns ~/.zshrc`, it also shows the lines that each install wrote.
 - **`whatgotin remove <name>`** reverses an install. It shows what will happen and asks first.
-  With `--yes` or `-y` it doesn't ask, and still keeps anything that may be yours, also new folders
-  [elsewhere](#the-rest-of-your-drives).
+  New things that nothing ties to the install get a question of their own, because they may be yours.
+  With `--yes` or `-y` it doesn't ask, and keeps those, also new folders [elsewhere](#the-rest-of-your-drives).
+- **`whatgotin check`** looks for signs that something [could take control](#could-it-take-control) of your computer.
+  With `--full` it also lists what starts by itself. For scripts: it returns 1 if there are signs, 2 if there are none
+  but it couldn't look at everything, and 0 if there are none.
+- **`whatgotin trust <name>`** doesn't show a sign again that you know. The name can also be that of a receipt.
 - **`whatgotin forget <name>`** deletes the record and backups of an install that you have removed.
   Without a name, it deletes all of those. This is for good, so it asks first. On macOS and Linux it
   doesn't work with `sudo`.
@@ -265,7 +357,7 @@ The saved record of an install is called a receipt.
 | `--shell <SHELL>` | Sets the shell for quoted commands. The default is PowerShell on Windows and `$SHELL` elsewhere. |
 | `--json` | Prints the receipt as JSON, for scripts. |
 
-`list`, `show` and `owns` also have `--json`.
+`list`, `show`, `owns` and `check` also have `--json`.
 
 ## What it watches
 
@@ -382,6 +474,8 @@ It also never removes:
   write there. Packages are removed with their package manager. Uninstallers and package managers may
   delete files for good.
 - **Files that appeared or changed after the install** stay, unless you say yes to a second question.
+- **New files that only happen to be in the same place** stay too, unless you say yes to a question of their own. Those
+  are the ones that nothing ties to the install: not their name, not their place, and nothing else that it changed.
 - **Shell profiles** go back to how they were. If you edited one since, only the install's own
   changes are undone. You see the lines first: `+` is written, `-` is taken out. If the saved copy was
   changed in the meantime, it isn't used.
@@ -399,6 +493,14 @@ It also never removes:
 - It is not a virus scanner, and it can't clean up after harmful software. An installer that wants to
   hide something from it can. For example, it doesn't notice a changed file that has kept its size and
   date.
+- It only knows [some signs](#could-it-take-control) that something could take control. `check` doesn't look at:
+  - Downloads, Desktop, Documents and your other own folders, where a program for remote control can run from too
+  - programs that are running, the `hosts` file, proxy settings, certificates and Remote Desktop
+  - what Microsoft Defender noted more than 30 days ago
+  - some places on Linux from which programs start, such as services that came with a package
+  - what Claude Code and other agents start because of their settings, such as hooks, plugins and MCP servers
+  - who has signed a program on macOS and Linux
+- A program that already runs as you can change the files of `whatgotin` too, such as the list of what you trust.
 - It only knows installs that you recorded with it. It can't remove a tool that was there before.
 - What an install overwrote or deleted can't be brought back. Only shell profiles and the other small
   settings files can.
@@ -419,8 +521,10 @@ It also never removes:
 - It can't look into folders that only an administrator may open. It can tell that something was added to
   such a folder or taken out of it, but not what, and not if something changed further down.
 - What a program creates later, outside its own folders, isn't in the receipt.
-- Lines that an install adds to the settings of Claude Code or of another agent are only shown as a changed
-  file. `remove` can't take those out.
+- If an install adds a command to your settings of Claude Code (`~/.claude/settings.json`), the receipt names it, because
+  Claude Code runs it by itself from then on. `remove` leaves it there, and tells you to take it out yourself.
+  Everything else in the settings of agents only counts as a changed file, also plugins, MCP servers and the settings of
+  a project.
 
 Smaller known problems:
 

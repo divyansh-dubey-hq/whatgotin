@@ -128,6 +128,29 @@ fn an_extension_is_called_by_its_own_name() {
     }
 }
 
+/// From then on, it runs in every session, also if nothing else is new.
+#[test]
+fn a_command_that_an_install_leaves_in_these_settings_is_named() {
+    let pc = with_hooks();
+    before(&pc, "t1", INSTALL);
+    let settings = pc.read("home/.claude/settings.json");
+    let mut new: Value = serde_json::from_str(&settings).unwrap();
+    new["hooks"]["SessionStart"] = json!([{ "hooks": [
+        { "type": "command", "command": "node ~/.demo-tool/helper.js" }
+    ] }]);
+    pc.write("home/.claude/settings.json", &new.to_string());
+    let said = after(&pc, "t1", INSTALL).unwrap();
+    let told = said["systemMessage"].as_str().unwrap();
+    assert!(
+        told.contains("SessionStart: node ~/.demo-tool/helper.js"),
+        "{told}"
+    );
+    assert!(!told.contains("PreToolUse"), "{told}");
+    // An installer chose these words, so Claude doesn't get to see them.
+    let context = said["hookSpecificOutput"].to_string();
+    assert!(!context.contains("helper"), "{context}");
+}
+
 /// It must not look as if nothing had happened.
 #[test]
 fn says_so_if_nothing_can_be_put_down_to_the_install() {
@@ -950,4 +973,161 @@ fn removing_whatgotin_turns_it_off() {
     assert_eq!(removed.code, 0, "{}{}", removed.out, removed.err);
     assert!(removed.out.contains("Claude Code"), "{}", removed.out);
     assert_eq!(pc.read("home/.claude/settings.json"), SETTINGS);
+}
+
+/// A pretend computer with the hooks in place.
+fn with_hooks() -> Pc {
+    let pc = Pc::new();
+    pc.write("home/.claude/settings.json", SETTINGS);
+    let set_up = pc.tool(&["setup", "--yes"]);
+    assert_eq!(set_up.code, 0, "{}{}", set_up.out, set_up.err);
+    let on = pc.tool(&["auto", "on", "--yes"]);
+    assert_eq!(on.code, 0, "{}{}", on.out, on.err);
+    pc
+}
+
+/// Nothing that an agent starts has someone to answer.
+fn by_an_agent(pc: &Pc, args: &[&str]) -> Said {
+    let mut command = pc.command(args);
+    said(command.env_remove("ENGINE_TEST_ANSWERS").output().unwrap())
+}
+
+const HANDS_OVER: &str = "winget install RustDesk.RustDesk";
+
+#[test]
+fn a_command_is_only_stopped_if_you_want_that() {
+    let pc = with_hooks();
+    assert!(pc.tool(&["auto"]).out.contains("No command is stopped"));
+    before(&pc, "1", HANDS_OVER);
+    assert!(is_recording(&pc));
+    after(&pc, "1", HANDS_OVER);
+
+    let on = pc.tool(&["auto", "block", "on"]);
+    assert_eq!(on.code, 0, "{}{}", on.out, on.err);
+    assert!(on.out.contains("isn't a virus scanner"), "{}", on.out);
+    let status = pc.tool(&["auto"]).out;
+    assert!(status.contains("auto block off"), "{status}");
+
+    let stopped = tell(&pc, &command("PreToolUse", "2", HANDS_OVER)).unwrap();
+    let answer = &stopped["hookSpecificOutput"];
+    assert_eq!(answer["hookEventName"], "PreToolUse");
+    assert_eq!(answer["permissionDecision"], "deny");
+    let reason = answer["permissionDecisionReason"].as_str().unwrap();
+    assert!(
+        reason.contains("RustDesk") && reason.contains("Tell the user"),
+        "{reason}"
+    );
+    let shown = stopped["systemMessage"].as_str().unwrap();
+    assert!(shown.contains(HANDS_OVER), "{shown}");
+    // It never ran, so there is nothing to record.
+    assert!(!is_recording(&pc));
+    let all = receipts(&pc);
+    assert!(all.len() == 1 && all[0]["name"] == "whatgotin", "{all:?}");
+
+    // All others go on as before, and nothing is ever allowed for you.
+    before(&pc, "3", "ls -la");
+    assert!(!is_recording(&pc));
+    before(&pc, "4", INSTALL);
+    assert!(is_recording(&pc));
+    after(&pc, "4", INSTALL);
+
+    let off = pc.answer(&["auto", "block", "off"], "y\n");
+    assert_eq!(off.code, 0, "{}{}", off.out, off.err);
+    before(&pc, "5", HANDS_OVER);
+    assert!(pc.tool(&["auto", "block", "off"]).out.contains("already"));
+}
+
+#[test]
+fn a_script_with_a_sign_is_stopped_and_shown() {
+    let pc = with_hooks();
+    pc.tool(&["auto", "block", "on"]);
+    pc.write("home/app/setup.sh", "echo hello\nsudo ufw disable\n");
+    let mut event = command("PreToolUse", "1", "bash setup.sh");
+    event["cwd"] = json!(pc.path("home/app"));
+    let stopped = tell(&pc, &event).unwrap();
+    let shown = stopped["systemMessage"].as_str().unwrap();
+    assert!(
+        shown.contains("~/app/setup.sh") && shown.contains("ufw disable"),
+        "{shown}"
+    );
+    let reason = &stopped["hookSpecificOutput"]["permissionDecisionReason"];
+    let reason = reason.as_str().unwrap();
+    assert!(
+        reason.contains("the firewall") && !reason.contains("setup.sh"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn it_asks_before_everything_may_run_again() {
+    let pc = with_hooks();
+    pc.tool(&["auto", "block", "on"]);
+    for args in [
+        &["auto", "block", "off"][..],
+        &["auto", "off"],
+        &["remove", "whatgotin", "--yes"],
+    ] {
+        let line = format!("whatgotin {}", args.join(" "));
+        for said in [by_an_agent(&pc, args), pc.answer(args, "n\n")] {
+            assert_eq!(said.code, 1, "{line}: {}", said.out);
+            assert!(
+                said.err.to_lowercase().contains("nothing was changed"),
+                "{line}: {}",
+                said.err
+            );
+        }
+        // Claude Code can't even start it.
+        for line in [&line, HANDS_OVER] {
+            assert!(
+                tell(&pc, &command("PreToolUse", "1", line)).is_some(),
+                "{line}"
+            );
+        }
+    }
+    // You can. And the next time, it starts without it.
+    let off = pc.answer(&["auto", "off"], "y\n");
+    assert_eq!(off.code, 0, "{}{}", off.out, off.err);
+    pc.tool(&["auto", "on", "--yes"]);
+    assert!(pc.tool(&["auto"]).out.contains("No command is stopped"));
+
+    // Without it, an agent can turn off the receipts as before.
+    assert_eq!(by_an_agent(&pc, &["auto", "off"]).code, 0);
+    pc.tool(&["auto", "on", "--yes"]);
+    pc.tool(&["auto", "block", "on"]);
+    let removed = pc.answer(&["remove", "whatgotin", "--yes"], "y\n");
+    assert_eq!(removed.code, 0, "{}{}", removed.out, removed.err);
+    assert_eq!(pc.read("home/.claude/settings.json"), SETTINGS);
+}
+
+/// The script makes the receipt itself. One of ours around it would only get in its way.
+#[test]
+fn a_script_with_a_recording_is_left_alone() {
+    let pc = with_hooks();
+    pc.write("home/app/own.sh", "whatgotin run npm install -g x\n");
+    let mut event = command("PreToolUse", "1", "bash own.sh");
+    event["cwd"] = json!(pc.path("home/app"));
+    assert!(tell(&pc, &event).is_none());
+    assert!(!is_recording(&pc));
+}
+
+#[test]
+fn stopping_needs_the_hooks() {
+    let pc = Pc::new();
+    pc.write("home/.claude/settings.json", SETTINGS);
+    set_up(&pc);
+    let on = pc.tool(&["auto", "block", "on"]);
+    assert_eq!(on.code, 1, "{}", on.out);
+    assert!(on.err.contains("whatgotin auto on"), "{}", on.err);
+    pc.tool(&["auto", "on", "--yes"]);
+    assert!(pc.tool(&["auto"]).out.contains("No command is stopped"));
+
+    let mut settings: Value = serde_json::from_str(&pc.read("home/.claude/settings.json")).unwrap();
+    settings["disableAllHooks"] = json!(true);
+    pc.write("home/.claude/settings.json", &settings.to_string());
+    let on = pc.tool(&["auto", "block", "on"]);
+    assert!(
+        on.code == 1 && on.err.contains("disableAllHooks"),
+        "{}",
+        on.err
+    );
 }

@@ -1,7 +1,12 @@
+pub mod advice;
+pub mod agent_settings;
 pub mod auto;
 pub mod belongs;
+pub mod block;
 pub mod changes;
 pub mod cli;
+pub mod commands;
+pub mod control;
 pub mod downloads;
 pub mod drives;
 pub mod elsewhere;
@@ -27,6 +32,8 @@ pub mod setup;
 pub mod snapshot;
 pub mod ssh;
 pub mod system;
+pub mod ties;
+pub mod trust;
 mod typed;
 
 #[cfg(test)]

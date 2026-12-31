@@ -1,4 +1,5 @@
 //! Compares two snapshots and separates the install's work from everything else.
+use crate::agent_settings;
 use crate::belongs::{
     Clues, belongs, browser_folders, class_name, could_be_a_program, folders_with_a_clue,
     is_shared, own_folders,
@@ -10,7 +11,9 @@ use crate::listing::Listing;
 use crate::places::{Places, is_inside, path_key};
 use crate::snapshot::{Entry, Files, Kind, list_files, modified_ms};
 use crate::ssh;
-use crate::system::{ItemKind, Scope, System, SystemItem, SystemState, UNKNOWN, same_entry};
+use crate::system::{
+    Commands, ItemKind, Scope, System, SystemItem, SystemState, UNKNOWN, same_entry,
+};
 use serde::{Deserialize, Serialize};
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -34,6 +37,13 @@ pub struct Snapshot {
     pub ssh: ssh::Files,
     /// All that is in some of the registry keys, however deep. `system` has only the upper ones.
     pub keys_inside: KeysInside,
+    /// What the scheduled tasks run, and some services. This has a part of its own in the file, because older versions
+    /// didn't write it down.
+    #[serde(skip)]
+    pub tasks: Commands,
+    /// What Claude Code starts by itself. The same goes for this.
+    #[serde(skip)]
+    pub agent: agent_settings::Commands,
 }
 
 /// The keys in a registry key, for each one that was looked into.
@@ -145,6 +155,13 @@ pub struct Changes {
     /// What isn't in a watched place.
     #[serde(skip_serializing_if = "Elsewhere::is_empty")]
     pub elsewhere: Elsewhere,
+    /// What Claude Code starts by itself since then. It is shown, and never taken out.
+    #[serde(skip_serializing_if = "agent_settings::Changes::is_empty")]
+    pub agent: agent_settings::Changes,
+    /// What only the time ties to the install. Noted when a removal begins, because what goes first can be
+    /// what shows that the rest is the install's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maybe_yours: Option<Vec<PathBuf>>,
 }
 
 /// What helps tell the tool's files apart from those of other programs.
@@ -168,11 +185,26 @@ pub fn take(places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
 
 impl Snapshot {
     pub fn to_bytes(&self) -> anyhow::Result<Vec<u8>> {
-        Ok(postcard::to_stdvec(self)?)
+        let mut bytes = postcard::to_extend(&self.tasks, postcard::to_stdvec(self)?)?;
+        bytes = postcard::to_extend(&self.agent, bytes)?;
+        Ok(bytes)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Snapshot> {
-        Ok(postcard::from_bytes(bytes)?)
+        let (shot, rest): (Snapshot, _) = postcard::take_from_bytes(bytes)?;
+        let (tasks, rest) = match rest.is_empty() {
+            true => (Commands::new(), rest),
+            false => postcard::take_from_bytes(rest)?,
+        };
+        let agent = match rest.is_empty() {
+            true => None,
+            false => postcard::from_bytes(rest)?,
+        };
+        Ok(Snapshot {
+            tasks,
+            agent,
+            ..shot
+        })
     }
 }
 
@@ -183,7 +215,8 @@ pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow
         Reach::Everything => list_files(places),
         Reach::Settings | Reach::Nothing => Files::default(),
     };
-    let (mut files, state) = rayon::join(list, || system.read());
+    let read = || rayon::join(|| system.read(), || system.commands_of_tasks());
+    let (mut files, (state, tasks)) = rayon::join(list, read);
     let admin = system.is_admin();
     let (mut settings, mut unread) = (BTreeMap::new(), BTreeMap::new());
     for path in &places.settings_files {
@@ -198,15 +231,20 @@ pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow
         }
     }
     files.unreadable.sort();
+    let state = state?;
+    let mut tasks = tasks.unwrap_or_default();
+    tasks.extend(system.commands_of_services(&state));
     Ok(Snapshot {
         taken_ms,
         admin,
         files,
-        system: state?,
+        system: state,
         settings,
         unread,
         ssh: ssh::look(places, admin),
         keys_inside: KeysInside::new(),
+        tasks,
+        agent: agent_settings::look(places, admin),
     })
 }
 
@@ -261,6 +299,8 @@ pub fn compare(before: &Snapshot, after: &Snapshot, own: &Own, places: &Places) 
     changes.elsewhere = Elsewhere::new(elsewhere, before, after, own, &clues, places);
     compare_system(before, after, own, places, &mut changes);
     changes.ssh = ssh::compare(&before.ssh, &after.ssh);
+    let files = [&before.files.entries, &after.files.entries];
+    changes.agent = agent_settings::compare(&before.agent, &after.agent, files, places);
     changes
 }
 
@@ -584,6 +624,9 @@ impl Changes {
             closed: _,
             ssh,
             elsewhere,
+            agent,
+            // It says nothing new.
+            maybe_yours: _,
         } = self;
         added.is_empty()
             && settings.is_empty()
@@ -597,6 +640,7 @@ impl Changes {
             && items_changed.is_empty()
             && ssh.is_empty()
             && elsewhere.folders.is_empty()
+            && agent.new.is_empty()
     }
 
     /// New folders that belong to the tool alone. A later run may count on those.
@@ -650,6 +694,8 @@ impl Changes {
         before: &Snapshot,
         after: &Snapshot,
     ) {
+        // Now it has to be found out again.
+        self.maybe_yours = None;
         let elsewhere = &mut new.elsewhere;
         for (deleted, all) in [
             (&mut new.deleted, &mut self.deleted),
@@ -819,6 +865,7 @@ impl Changes {
         self.closed.sort();
         self.closed.dedup();
         self.ssh.merge(new.ssh, &after.ssh);
+        self.agent.merge(new.agent, &after.agent);
     }
 
     fn merge_system(

@@ -5,11 +5,12 @@ use crate::hook::noise;
 use crate::installs::{Found, Reach};
 use crate::pending::{Installing, Open, Pending, Running, Started, is_ours};
 use crate::places::{APP, Places};
-use crate::receipt::Store;
+use crate::receipt::{Ran, Store};
 use crate::run::{CommandLine, Kept, Options, look_again, random_number, save_receipt};
 use crate::secrets::hide;
 use crate::snapshot::list_files;
 use crate::system::System;
+use crate::trust;
 use anyhow::{Context, bail};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -36,6 +37,7 @@ pub struct Install {
     pub prompt: Option<String>,
     pub by_helper: bool,
     pub skip: Vec<PathBuf>,
+    pub folder: Option<PathBuf>,
 }
 
 /// What an agent tells us later.
@@ -97,6 +99,10 @@ pub fn begin(
         id: install.id.clone(),
         line: hide(&install.line),
         about: hide(&install.found.about),
+        ran: Ran {
+            folder: install.folder,
+            scripts: install.found.scripts,
+        },
     };
     let running = Running {
         id: install.id,
@@ -155,7 +161,7 @@ pub fn begin(
         is_cut_off: false,
         tries: 0,
     };
-    look(open, Options::default(), &pending, places, system)?;
+    look(open, Options::default(), &pending, places, system, store)?;
     Ok(earlier)
 }
 
@@ -198,7 +204,7 @@ pub fn start(
         is_cut_off: false,
         tries: 0,
     };
-    look(open, options, &pending, places, system)
+    look(open, options, &pending, places, system, store)
 }
 
 /// Saves what changed since `start`. Nothing, if nothing did.
@@ -223,6 +229,7 @@ fn look(
     pending: &Pending,
     places: &Places,
     system: &dyn System,
+    store: &Store,
 ) -> anyhow::Result<()> {
     let before = take_within(open.reach, &without(&open.skip, places), system)?;
     let started = Started {
@@ -232,6 +239,8 @@ fn look(
         options,
         started_ms: before.taken_ms,
         open: Some(open),
+        ran: Ran::default(),
+        trusted: Some(trust::mark(store)),
     };
     pending.save(&started, &before)
 }
@@ -387,7 +396,7 @@ pub fn close(
     };
     let after = look_again(&before, &places, system, reach)?;
     save_receipt(
-        pending, started, before, after, exit_code, is_whole, &places, store,
+        pending, started, before, after, exit_code, is_whole, &places, system, store,
     )
 }
 

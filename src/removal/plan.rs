@@ -2,6 +2,7 @@
 //!
 //! The rule for every doubt is to keep: a leftover file is annoying, a lost one can't be forgiven.
 use super::lines::cut;
+use crate::agent_settings;
 use crate::belongs::is_shared;
 use crate::changes::{AddedTree, Changes, Edit, KeysInside, SettingsEdit, Snapshot};
 use crate::changes::{copies, hash, settings_edit};
@@ -13,6 +14,7 @@ use crate::ssh::{self, Difference};
 use crate::system::{ItemKind, Scope, System, SystemItem, is_in_key};
 use crate::system::{has_whole_path, join_command, split_command};
 use crate::system::{may_remove_item, may_remove_key, may_remove_path_entry};
+use crate::ties::{is_about, maybe_yours};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -93,6 +95,8 @@ pub enum KeepReason {
     OldVersionAt(PathBuf),
     /// We never change these files back.
     Ssh(Difference),
+    /// A command in the settings of Claude Code. We don't change those.
+    ClaudeRunsIt,
     /// The folder of the keys for administrators, which can't go as long as those are in it.
     HoldsAdminKeys,
     /// We don't start this uninstall command: its program isn't there, or with admin rights, it
@@ -111,6 +115,10 @@ pub enum KeepReason {
     Elsewhere {
         declined: bool,
     },
+    /// It was new, but only its place ties it to the install. You could have made it.
+    MaybeYours {
+        declined: bool,
+    },
 }
 
 impl KeepReason {
@@ -126,6 +134,7 @@ impl KeepReason {
                 | LeadsElsewhere
                 | Uninstaller { .. }
                 | Elsewhere { declined: false }
+                | MaybeYours { declined: false }
         )
     }
 }
@@ -137,6 +146,8 @@ pub enum Thing {
     Lines(PathBuf, Vec<Edit>),
     /// A file for SSH, and what is still in it from the install.
     Ssh(PathBuf, ssh::New),
+    /// The settings of Claude Code, and what they start since the install.
+    Commands(PathBuf, Vec<agent_settings::Command>),
     PathEntry(Scope, String),
     Item(SystemItem),
 }
@@ -261,14 +272,19 @@ impl RemovalPlan {
         }
     }
 
-    /// Notes which new folders elsewhere you wanted to keep.
-    pub fn note_declined(&mut self, folders: &[PathBuf]) {
+    /// Notes what you wanted to keep.
+    pub fn note_declined(&mut self, paths: &[PathBuf], places: &Places) {
         for kept in &mut self.kept {
-            if let (Thing::Path(path), KeepReason::Elsewhere { declined }) =
-                (&kept.what, &mut kept.reason)
-            {
-                *declined = folders.contains(path);
-            }
+            let (KeepReason::Elsewhere { declined } | KeepReason::MaybeYours { declined }) =
+                &mut kept.reason
+            else {
+                continue;
+            };
+            *declined = match &kept.what {
+                Thing::Path(path) => paths.contains(path),
+                Thing::Item(item) => paths.iter().any(|path| is_about(item, path, places)),
+                _ => false,
+            };
         }
     }
 
@@ -313,6 +329,12 @@ pub fn plan(
                     .flat_map(|t| &t.entries)
                     .map(|(p, _)| (key(p), r.name.as_str()))
             })
+            .collect(),
+        maybe_yours: (changes.maybe_yours.clone())
+            .unwrap_or_else(|| maybe_yours(receipt, now.admin, places))
+            .iter()
+            .filter(|path| !approved.contains(path))
+            .map(|path| key(path))
             .collect(),
         approved: approved.iter().map(|p| key(p)).collect(),
         settings: changes.settings.iter().map(|e| key(&e.path)).collect(),
@@ -366,8 +388,9 @@ pub fn plan(
     plan.steps.extend(settings.steps);
     plan.kept.extend(settings.kept);
 
-    plan_system(receipt, now, others, &mut plan);
+    plan_system(receipt, now, others, &look, &mut plan);
     plan_ssh(&changes.ssh, &now.ssh, &mut plan);
+    plan_agent(&changes.agent, &now.agent, &mut plan);
     plan.steps.sort_by_key(order);
     plan
 }
@@ -381,7 +404,7 @@ fn order(step: &Step) -> u8 {
             ItemKind::Service | ItemKind::ScheduledTask | ItemKind::Startup => 2,
             ItemKind::EnvVar(_) => 6,
             ItemKind::RegistryKey => 7,
-            ItemKind::InstalledProgram => 8,
+            ItemKind::InstalledProgram | ItemKind::Account => 8,
         },
         Step::Trash { .. } => 3,
         Step::RestoreFile { .. } | Step::RemoveLines { .. } => 4,
@@ -415,6 +438,8 @@ struct Look<'a> {
     unreadable: &'a [PathBuf],
     /// What other receipts list, and which receipt that is.
     shared: HashMap<PathBuf, &'a str>,
+    /// What only its place ties to the install, unless the user has agreed to it.
+    maybe_yours: Vec<PathBuf>,
     approved: HashSet<PathBuf>,
     settings: HashSet<PathBuf>,
     trashed_settings: HashSet<PathBuf>,
@@ -479,6 +504,8 @@ fn plan_tree(tree: &AddedTree, look: &Look, plan: &mut RemovalPlan) {
         let mut folders = k.ancestors().take_while(|a| a.starts_with(&root));
         folders.any(|a| look.approved.contains(a))
     };
+    let maybe_yours = look.maybe_yours.iter();
+    let maybe_yours: Vec<_> = maybe_yours.filter(|path| path.starts_with(&root)).collect();
     for (k, (_, entry)) in here() {
         if !recorded.contains_key(k) && !look.shared.contains_key(k) {
             let mut folders = k.ancestors().skip(1);
@@ -502,7 +529,12 @@ fn plan_tree(tree: &AddedTree, look: &Look, plan: &mut RemovalPlan) {
             continue;
         } else {
             match recorded.get(k) {
-                Some(old) if *old == entry => continue,
+                Some(old) if *old == entry => {
+                    if !maybe_yours.iter().any(|path| k.starts_with(path)) {
+                        continue;
+                    }
+                    KeepReason::MaybeYours { declined: false }
+                }
                 Some(_) => KeepReason::EditedSince,
                 None if entry.kind == Kind::Dir => continue,
                 None => KeepReason::AppearedLater,
@@ -666,7 +698,35 @@ fn plan_ssh(changes: &ssh::Changes, now: &ssh::Files, plan: &mut RemovalPlan) {
     }
 }
 
-fn plan_system(receipt: &Receipt, now: &Snapshot, others: &[Receipt], plan: &mut RemovalPlan) {
+/// These settings are also only ever named. If all of the file goes, there is nothing to say.
+fn plan_agent(
+    changes: &agent_settings::Changes,
+    now: &agent_settings::Commands,
+    plan: &mut RemovalPlan,
+) {
+    let goes =
+        |step: &Step| matches!(step, Step::Trash { path, .. } if is_inside(&changes.file, path));
+    if changes.is_empty() || plan.steps.iter().any(goes) {
+        return;
+    }
+    let left = changes.left(now);
+    if !left.is_empty() {
+        let commands = Thing::Commands(changes.file.clone(), left);
+        plan.keep(commands, KeepReason::ClaudeRunsIt);
+    }
+    if changes.unclear {
+        let file = Thing::Path(changes.file.clone());
+        plan.keep(file, KeepReason::MayHaveChanged);
+    }
+}
+
+fn plan_system(
+    receipt: &Receipt,
+    now: &Snapshot,
+    others: &[Receipt],
+    look: &Look,
+    plan: &mut RemovalPlan,
+) {
     let refused = || KeepReason::Refused(Refusal::NeverTouch);
     let changes = &receipt.changes;
     let unread = &now.system.unread;
@@ -732,8 +792,11 @@ fn plan_system(receipt: &Receipt, now: &Snapshot, others: &[Receipt], plan: &mut
         // What a task runs is only in the receipt.
         let is_same = real.value == item.value || item.kind == ItemKind::ScheduledTask;
         let is_program = item.kind == ItemKind::InstalledProgram;
+        let mut maybe_yours = look.maybe_yours.iter();
         if !may_remove_item(real) {
             plan.keep(thing, refused());
+        } else if maybe_yours.any(|path| is_about(real, path, look.places)) {
+            plan.keep(thing, KeepReason::MaybeYours { declined: false });
         } else if let Some(name) = shared.get(&id(item)) {
             plan.keep(thing, KeepReason::UsedBy(name.to_string()));
         } else if item.kind == ItemKind::RegistryKey {
@@ -891,6 +954,293 @@ mod tests {
                 pc.write(&format!("home/.nvm/{file}"), "12345");
             }
         })
+    }
+
+    /// What goes at once, and what needs a question, because only its place ties it to the install.
+    fn sorted(pc: &Pc, receipt: &Receipt) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let plan = removal(pc, receipt, &[]);
+        let asked = kept(&plan).into_iter().filter_map(|(path, reason)| {
+            matches!(reason, KeepReason::MaybeYours { declined: false }).then_some(path)
+        });
+        (trashed(&plan), asked.collect())
+    }
+
+    /// Each line is a new file or folder, with `+` if something ties it to the install.
+    fn check_ties(command: &str, before: &[&str], new: &str) {
+        let pc = Pc::new();
+        for file in before {
+            pc.write(file, "old");
+        }
+        let lines = new.lines().filter_map(|line| line.trim().split_once(' '));
+        let lines: Vec<(&str, &str)> = lines.collect();
+        let names = crate::run::names_in(command);
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let shot = pc.take();
+        for (_, name) in &lines {
+            match name.strip_suffix('/') {
+                Some(folder) => pc.write(&format!("{folder}/x"), "1"),
+                None => pc.write(name, "1"),
+            }
+        }
+        let changes = pc.changes(&shot, &names);
+        let receipt = Receipt {
+            commands: vec![command.into()],
+            changes,
+            ..pc.install("nothing", || {})
+        };
+        let (goes, asked) = sorted(&pc, &receipt);
+        for (sign, name) in lines {
+            let path = pc.path(name.trim_end_matches('/'));
+            let is_in = |list: &[PathBuf]| list.iter().any(|root| is_inside(&path, root));
+            let wanted = (sign == "+", sign == "?");
+            assert_eq!((is_in(&goes), is_in(&asked)), wanted, "{command}: {name}");
+        }
+    }
+
+    #[test]
+    fn a_place_and_a_shared_word_are_no_tie() {
+        check_ties(
+            "npm install -g @anthropic-ai/claude-code",
+            &[
+                "home/AppData/Roaming/Claude/old.json",
+                "home/AppData/Roaming/npm/node_modules/npm/x",
+                "home/.local/bin/old",
+            ],
+            "+ home/AppData/Roaming/npm/node_modules/@anthropic-ai/
+             + home/AppData/Roaming/npm/claude.cmd
+             ? home/AppData/Roaming/Claude/new-chat.json
+             ? home/AppData/Roaming/my-game/
+             ? home/.local/bin/my-script",
+        );
+        check_ties(
+            "curl -fsSL https://get.docker.com | sh",
+            &["home/.config/old/x", "home/.claude/skills/old/x"],
+            "+ home/.docker/
+             + home/.config/docker/
+             ? home/.config/docker-notes/
+             ? home/.claude/skills/docker-help/
+             ? home/.brand-new/",
+        );
+    }
+
+    #[test]
+    fn the_name_of_the_tool_is_a_tie_in_any_common_spelling() {
+        for (command, name) in [
+            ("curl https://sh.rustup.rs | sh", "home/.rustup/"),
+            (r".\rustup-init.exe", "home/.rustup/"),
+            ("curl https://bun.sh/install | bash", "home/.bun/"),
+            (
+                "curl https://astral.sh/uv/install.sh | sh",
+                "home/.local/bin/uv",
+            ),
+            ("bash install-nvm.sh", "home/.nvm/"),
+            (
+                r"C:\me\VSCodeUserSetup-x64-1.99.1.exe",
+                "home/AppData/Local/Programs/Microsoft VS Code/",
+            ),
+            (
+                r"C:\me\python-3.14.1-amd64.exe",
+                "home/AppData/Local/Programs/Python314/",
+            ),
+            (
+                "brew install --cask visual-studio-code",
+                "programs/Visual Studio Code.app/",
+            ),
+        ] {
+            check_ties(
+                command,
+                &[
+                    "home/.local/bin/old",
+                    "home/AppData/Local/Programs/old/x",
+                    "programs/old/x",
+                ],
+                &format!("+ {name}"),
+            );
+        }
+    }
+
+    /// Nobody else puts things there, and what a package needs has other names.
+    #[test]
+    fn what_is_in_a_folder_of_a_package_manager_is_never_asked_about() {
+        check_ties(
+            "pip install black",
+            &[
+                "home/.local/lib/python3.12/site-packages/pip/x",
+                "home/miniconda3/Scripts/pip.exe",
+            ],
+            "+ home/.local/lib/python3.12/site-packages/black/
+             + home/.local/lib/python3.12/site-packages/click/
+             + home/miniconda3/Scripts/dmypy.exe",
+        );
+        // The folders around it can be as new as the package.
+        check_ties(
+            "pip install black",
+            &["home/x"],
+            "+ home/.local/lib/python3.12/site-packages/click/
+             ? home/.local/bin/my-script",
+        );
+        check_ties(
+            "npm install -g cowsay",
+            &["home/x"],
+            "+ home/AppData/Roaming/npm/cowthink
+             ? home/AppData/Roaming/my-game/",
+        );
+        check_ties(
+            "cargo install ripgrep",
+            &[
+                "home/.cargo/bin/cargo",
+                "programs/bin/old",
+                "programs/Cellar/old/x",
+            ],
+            "+ home/.cargo/bin/rg
+             + programs/Cellar/pcre2/
+             ? programs/bin/anything",
+        );
+    }
+
+    #[test]
+    fn what_something_of_the_install_leads_to_is_tied_to_it() {
+        let pc = Pc::new();
+        pc.write("home/.bashrc", "mine\n");
+        pc.write("home/.local/bin/old", "mine");
+        pc.system.set_admin(false).unwrap();
+        let receipt = pc.install("demo", || {
+            pc.write("home/.demo/bin/demo", "1");
+            for folder in [".engine", ".sdk", ".mine"] {
+                pc.write(&format!("home/{folder}/x"), "1");
+            }
+            pc.write("home/.local/bin/env", "1");
+            let app = pc.path("home/.demo/bin/demo");
+            pc.write(
+                "home/.local/bin/other",
+                &format!("exec '{}'", app.display()),
+            );
+            pc.write("home/.local/bin/mine", "exec something");
+            pc.write(
+                "home/.bashrc",
+                "mine\n. \"$HOME/.local/bin/env\"\nexport SDK=~/.sdk\n",
+            );
+            let entry = pc.path("home/.engine/bin").to_string_lossy().into_owned();
+            let state = SystemState {
+                path: vec![(Scope::User, entry)],
+                ..SystemState::default()
+            };
+            pc.system.write(&state).unwrap();
+        });
+        let (goes, asked) = sorted(&pc, &receipt);
+        for name in [
+            ".demo",
+            ".engine",
+            ".sdk",
+            ".local/bin/env",
+            ".local/bin/other",
+        ] {
+            assert!(
+                goes.contains(&pc.path(&format!("home/{name}"))),
+                "{name} {goes:?}"
+            );
+        }
+        assert_eq!(
+            asked,
+            [pc.path("home/.local/bin/mine"), pc.path("home/.mine")]
+        );
+    }
+
+    #[test]
+    fn what_is_linked_into_a_folder_of_the_install_is_tied_to_it() {
+        let pc = Pc::new();
+        pc.write("programs/bin/old", "mine");
+        pc.write("elsewhere/x", "mine");
+        let receipt = pc.install("demo", || {
+            pc.write("programs/Cellar/demo/1.0/x", "1");
+            link_dir(
+                &pc.path("programs/Cellar/demo/1.0"),
+                &pc.path("programs/bin/other"),
+            );
+            link_dir(&pc.path("elsewhere"), &pc.path("programs/bin/mine"));
+        });
+        let (goes, asked) = sorted(&pc, &receipt);
+        assert!(goes.contains(&pc.path("programs/bin/other")), "{goes:?}");
+        assert_eq!(asked, [pc.path("programs/bin/mine")]);
+    }
+
+    /// The installer of uv also brings `uvx`, and nothing else shows that. People write scripts, and hardly
+    /// ever a program that was compiled.
+    #[test]
+    fn a_program_next_to_the_tool_that_begins_with_its_name_is_tied_to_it() {
+        let systems = [("\x7fELF", ""), ("MZ", ".exe")];
+        for ((start, end), is_admin) in systems
+            .into_iter()
+            .flat_map(|one| [(one, true), (one, false)])
+        {
+            let pc = Pc::new();
+            pc.system.set_admin(is_admin).unwrap();
+            pc.write("home/.local/bin/old", "old");
+            let file = |name: &str| format!("home/.local/bin/{name}{end}");
+            let receipt = pc.install("uv", || {
+                for name in ["uv", "uvx", "other"] {
+                    pc.write(&file(name), start);
+                }
+                pc.write("home/.local/bin/uv-backup.sh", "#!/bin/sh");
+            });
+            let (goes, mut asked) = sorted(&pc, &receipt);
+            for name in ["uv", "uvx"] {
+                assert!(goes.contains(&pc.path(&file(name))), "{name}: {goes:?}");
+            }
+            let mut wanted = [
+                pc.path(&file("other")),
+                pc.path("home/.local/bin/uv-backup.sh"),
+            ];
+            wanted.sort();
+            asked.sort();
+            assert_eq!(asked, wanted);
+        }
+    }
+
+    /// A service that you made yourself starts a script that you made yourself.
+    #[test]
+    fn a_service_of_something_that_may_be_yours_stays_with_it() {
+        let pc = Pc::new();
+        pc.write("home/.config/systemd/user/old.service", "mine");
+        let service = |name: &str, program: &str| SystemItem {
+            kind: ItemKind::Service,
+            id: format!("user:{name}.service"),
+            value: pc.path(program).to_string_lossy().into_owned(),
+        };
+        let mine = service("backup", "home/.local/bin/backup");
+        let its = service("demo", "home/.demo/demo");
+        let receipt = pc.install("demo", || {
+            pc.write("home/.demo/demo", "1");
+            pc.write("home/.local/bin/backup", "1");
+            for name in ["backup", "demo"] {
+                pc.write(&format!("home/.config/systemd/user/{name}.service"), "1");
+            }
+            let state = SystemState {
+                items: [mine.clone(), its.clone()].into(),
+                ..SystemState::default()
+            };
+            pc.system.write(&state).unwrap();
+        });
+        let plan = removal(&pc, &receipt, &[]);
+        assert!(plan.steps.contains(&Step::RemoveItem(its)), "{plan:?}");
+        let stays = Kept {
+            what: Thing::Item(mine.clone()),
+            reason: KeepReason::MaybeYours { declined: false },
+            bytes: 0,
+        };
+        assert!(plan.kept.contains(&stays), "{plan:?}");
+        // It goes with its files, if you agree to those.
+        let agreed: Vec<PathBuf> = plan
+            .kept
+            .iter()
+            .filter_map(|kept| match &kept.what {
+                Thing::Path(path) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let plan = super::plan(&receipt, &pc.take(), &[], &pc.places, &agreed);
+        assert!(plan.steps.contains(&Step::RemoveItem(mine)), "{plan:?}");
+        assert!(plan.kept.is_empty(), "{plan:?}");
     }
 
     #[test]

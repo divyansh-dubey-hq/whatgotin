@@ -1,5 +1,5 @@
 use super::unix::{self, names_in, plain_name};
-use super::{ItemKind, Scope, System, SystemItem, SystemState, cron, sudo};
+use super::{ItemKind, Scope, System, SystemItem, SystemState, accounts, cron, sudo};
 use super::{installed_debian_packages, run, system_program};
 use crate::drives::{Drives, from_mounts};
 use crate::held;
@@ -86,12 +86,27 @@ impl System for RealSystem {
                 add(ItemKind::Package, format!("{prefix}:{name}"));
             }
         }
+        match ["/etc/passwd", "/etc/group"].map(std::fs::read) {
+            [Ok(list), Ok(groups)] => {
+                let groups = String::from_utf8_lossy(&groups);
+                let admins = accounts::admins(&groups, &["admin", "sudo", "wheel"]);
+                let list = String::from_utf8_lossy(&list);
+                state.items.extend(accounts::in_list(&list, &admins, 1000));
+            }
+            _ => {
+                state.unread.insert(ItemKind::Account);
+            }
+        }
         cron::read(&mut state);
         Ok(state)
     }
 
     fn is_admin(&self) -> bool {
         unix::is_admin()
+    }
+
+    fn you(&self) -> Vec<String> {
+        unix::you()
     }
 
     fn remove_path_entry(&mut self, _scope: Scope, entry: &str) -> anyhow::Result<()> {

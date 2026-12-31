@@ -2,6 +2,23 @@
 
 <!-- The release only starts with a date here, as in: ## 0.1.0 (2026-12-31) -->
 
+## Next
+
+- **Could it take control?** A receipt starts with signs that something in the install could take control of your
+  computer: a program for remote control, something unsigned or scrambled that starts by itself, a new account or SSH
+  key, and what Microsoft Defender has found or was told to leave out.
+  It looks at every part of a command, and says so if it can't tell what something new runs.
+- **Stop it before it runs.** After `whatgotin auto block on`, it reads each command of Claude Code first, and the
+  scripts that it starts. It stops those that would turn off a protection, set up remote control, let in a new SSH key,
+  give an account admin rights or run scrambled text. It is off unless you turn it on, and it asks in a terminal
+  before it goes off again.
+- `check` looks for the same signs without an install. It says what to do, and what it couldn't look at.
+- `trust` doesn't show a sign again that you know. It asks first, and only in a terminal.
+- A receipt says who ran the install, in which folder, and from which script.
+- After a removal, it says what that can't undo if there were such signs.
+- An install that is handed on, as in `Start-Process powershell -ArgumentList "..."`, gets a receipt too. So does one in
+  a script in the `Temp` folder of Windows, and one with a version, such as `cargo install ripgrep --version 13.0.0`.
+
 ## 0.2.0 (2026-12-29)
 
 - **Automatic receipts in Claude Code.** After `whatgotin auto on`, an install that it runs gets a receipt by

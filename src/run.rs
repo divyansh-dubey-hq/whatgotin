@@ -1,17 +1,21 @@
 //! Records an install: look at the computer, run the installer, look again.
+use crate::belongs::{last_part, whole_name};
 use crate::changes::{Changes, Own, Snapshot, compare, now_ms, take, take_within};
 use crate::changes::{look_at_new_tasks, look_into_keys, look_into_new_keys};
+use crate::control;
 use crate::extensions;
-use crate::installs::Reach;
+use crate::installs::{Language, Reach, look_at};
 use crate::open;
 use crate::pending::{Open, Pending, Started};
 use crate::places::{APP, Places};
-use crate::receipt::{FORMAT, Receipt, Store, check_name};
+use crate::receipt::{FORMAT, Ran, Receipt, Store, check_name};
 use crate::removal::plan::plan;
 use crate::report;
+use crate::scripts::Around;
 use crate::secrets::{HIDDEN, hide, hide_args};
 use crate::snapshot::list_files;
 use crate::system::{AS_ADMIN, ItemKind, System, needs_elevation, system_program};
+use crate::trust;
 use crate::typed;
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
@@ -123,6 +127,8 @@ pub fn record(
         options: opts,
         started_ms: now_ms(),
         open: None,
+        ran: where_it_runs(&cmd, places),
+        trusted: Some(trust::mark(store)),
     };
     pending.save(&started, &before)?;
 
@@ -154,6 +160,31 @@ pub fn record(
     )
 }
 
+/// The folder that we are in, and the scripts that this command runs.
+fn where_it_runs(cmd: &CommandLine, places: &Places) -> Ran {
+    let Ok(folder) = std::env::current_dir() else {
+        return Ran::default();
+    };
+    let around = Around {
+        folder: folder.clone(),
+        home: places.roots[0].clone(),
+        script: None,
+    };
+    let language = match cfg!(windows) {
+        true => Language::PowerShell,
+        false => Language::Shell,
+    };
+    // In PowerShell, a first word in quotes is only a text.
+    let line = match (cmd, cfg!(windows)) {
+        (CommandLine::Direct(_), true) => format!("& {}", cmd.text()),
+        _ => cmd.text(),
+    };
+    Ran {
+        folder: Some(folder),
+        scripts: look_at(&line, language, Some(&around)).scripts,
+    }
+}
+
 /// Completes a recording that was cut off, for example by a restart.
 pub fn finish(places: &Places, system: &dyn System, store: &Store) -> anyhow::Result<Receipt> {
     let pending = Pending::lock(store)?;
@@ -166,7 +197,10 @@ pub fn finish(places: &Places, system: &dyn System, store: &Store) -> anyhow::Re
         return match open::close(&pending, started, before, places, system, store)? {
             Kept::Receipt(receipt) => Ok(*receipt),
             Kept::Nothing => bail!("nothing changed, so there is no receipt"),
-            Kept::Unclear(new) => bail!("{}", report::unclear(&new, &places.roots[0]).trim_end()),
+            Kept::Unclear(new, starts) => {
+                let text = report::unclear(&new, &starts, &places.roots[0]);
+                bail!("{}", text.trim_end())
+            }
         };
     }
     let age = crate::report::ago(started.started_ms, now_ms());
@@ -226,7 +260,7 @@ pub fn conclude(
     eprintln!("{APP}: looking at what changed...");
     let after = look_again(&before, places, system, Reach::Everything)?;
     let receipt = save_receipt(
-        pending, started, before, after, exit_code, complete, places, store,
+        pending, started, before, after, exit_code, complete, places, system, store,
     )?;
     match receipt {
         Kept::Receipt(receipt) => Ok(*receipt),
@@ -256,8 +290,8 @@ pub enum Kept {
     Receipt(Box<Receipt>),
     #[default]
     Nothing,
-    /// These folders are new, but could be from any program.
-    Unclear(Vec<PathBuf>),
+    /// These folders are new, but could be from any program. So could these, which start by themselves.
+    Unclear(Vec<PathBuf>, Vec<String>),
 }
 
 /// Compares the two looks and saves the receipt. Nobody waits for one from a recording that others
@@ -271,9 +305,10 @@ pub fn save_receipt(
     exit_code: Option<i32>,
     complete: bool,
     places: &Places,
+    system: &dyn System,
     store: &Store,
 ) -> anyhow::Result<Kept> {
-    let (commands, about) = (started.commands(), started.about());
+    let (commands, about, ran) = (started.commands(), started.about(), started.ran());
     let earlier = match &started.options.add_to {
         Some(name) => Some(store.load(name)?),
         None => None,
@@ -296,12 +331,19 @@ pub fn save_receipt(
             .extend(extensions::new_ones(&before, &after, places));
     }
     let changes = compare(&before, &after, &own, places);
-    if started.open.is_some() && changes.is_nothing() {
+    let new = control::since(&before, &after, started.started_ms, system);
+    let (mut signs, starts) = (new.signs, new.unclear);
+    let is_other = |mark: &String| *mark != trust::mark(store);
+    if started.trusted.as_ref().is_some_and(is_other) {
+        signs.push(control::trust_changed());
+        signs.sort();
+    }
+    if started.open.is_some() && changes.is_nothing() && signs.is_empty() {
         pending.discard()?;
         let unclear = changes.unclear(&after, places);
-        return Ok(match unclear.is_empty() {
+        return Ok(match unclear.is_empty() && starts.is_empty() {
             true => Kept::Nothing,
-            false => Kept::Unclear(unclear),
+            false => Kept::Unclear(unclear, starts),
         });
     }
 
@@ -332,6 +374,19 @@ pub fn save_receipt(
         }
         receipt.changes.merge(changes, &first, &before, &after);
         receipt.commands.extend(commands);
+        receipt.ran.extend(ran);
+        for sign in signs {
+            if !receipt.signs.iter().any(|known| known.is_same(&sign)) {
+                receipt.signs.push(sign);
+            }
+        }
+        // Only the first few are shown.
+        receipt.signs = control::tidy(receipt.signs);
+        for start in starts {
+            if !receipt.unclear.contains(&start) {
+                receipt.unclear.push(start);
+            }
+        }
         receipt.finished_ms = after.taken_ms;
         receipt.exit_code = exit_code;
         receipt.complete &= complete;
@@ -358,6 +413,10 @@ pub fn save_receipt(
             exit_code,
             complete,
             recordings: vec![started.recording],
+            ran,
+            signs,
+            unclear: starts,
+            trusted: 0,
             changes,
         }
     };
@@ -407,6 +466,10 @@ pub fn time_each_step(places: &Places, system: &dyn System) -> anyhow::Result<St
         exit_code: None,
         complete: true,
         recordings: Vec::new(),
+        ran: Vec::new(),
+        signs: Vec::new(),
+        unclear: Vec::new(),
+        trusted: 0,
         changes,
     };
     let plan = plan(&receipt, &after, &[], places, &[]);
@@ -701,9 +764,57 @@ pub fn known_names(receipt: &Receipt) -> Vec<String> {
     names
 }
 
+/// The same names, but nothing that is only a part of one: `claude-code` isn't `claude`.
+pub fn whole_names(receipt: &Receipt) -> Vec<String> {
+    let mut names = vec![receipt.name.clone()];
+    for word in receipt.commands.iter().flat_map(|line| words_in(line)) {
+        let part = useful_part(&word);
+        let mut pieces = part.split('/');
+        if word.contains("://")
+            && let [only] = &telling(pieces.next().unwrap_or_default())[..]
+        {
+            names.push(only.clone());
+        }
+        names.extend(pieces.filter_map(whole_name));
+    }
+    for item in &receipt.changes.items_added {
+        let says = match item.kind {
+            ItemKind::InstalledProgram => vec![item.program_name(), last_part(&item.id)],
+            ItemKind::Package => item.id.split(':').skip(1).collect(),
+            _ => continue,
+        };
+        names.extend(says.into_iter().filter_map(whole_name));
+    }
+    names
+}
+
 /// Words in a command, as it is in the receipt, that identify the tool, such as `nvm`.
 pub fn names_in(command: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
+    for word in words_in(command) {
+        for name in telling(&useful_part(&word)) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// The parts of a word that can tell one tool from another.
+fn telling(word: &str) -> Vec<String> {
+    let parts = word.split(|c: char| !c.is_alphanumeric());
+    let parts = parts.map(str::to_lowercase).filter(|name| {
+        let version = name.trim_start_matches('v');
+        let is_version = version.starts_with(|c: char| c.is_ascii_digit());
+        name.chars().count() > 1 && !is_version && !COMMON.contains(&name.as_str())
+    });
+    parts.collect()
+}
+
+/// All words but the program that installs, and its options.
+fn words_in(command: &str) -> Vec<String> {
+    let mut all = Vec::new();
     for part in command.replace(HIDDEN, "").split(['|', ';', '&']) {
         let words = part.split_whitespace();
         let words: Vec<&str> = words
@@ -715,23 +826,10 @@ pub fn names_in(command: &str) -> Vec<String> {
             .next_if(|w| RUNNERS.contains(w) || *w == "apt-get")
             .is_some()
         {}
-        for word in words.filter(|w| !w.starts_with('-') && !w.contains('=')) {
-            for name in useful_part(word).split(|c: char| !c.is_alphanumeric()) {
-                let name = name.to_lowercase();
-                let version = name
-                    .trim_start_matches('v')
-                    .starts_with(|c: char| c.is_ascii_digit());
-                if name.chars().count() > 1
-                    && !version
-                    && !COMMON.contains(&name.as_str())
-                    && !names.contains(&name)
-                {
-                    names.push(name);
-                }
-            }
-        }
+        let words = words.filter(|w| !w.starts_with('-') && !w.contains('='));
+        all.extend(words.map(str::to_string));
     }
-    names
+    all
 }
 
 /// The end of a file path, or a web address without its ending: `C:\me\foo.exe` gives `foo.exe`,

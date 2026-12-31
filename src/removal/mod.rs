@@ -5,7 +5,9 @@ pub mod ourselves;
 pub mod plan;
 pub mod trash;
 
+use crate::advice;
 use crate::auto;
+use crate::block;
 use crate::changes::{Changes, Snapshot, hash, look_into_keys, take};
 use crate::held;
 use crate::places::{APP, Places, is_inside, path_key, same_path};
@@ -14,6 +16,8 @@ use crate::report::{self, Farewell, print};
 use crate::run::known_names;
 use crate::snapshot::Kind;
 use crate::system::{AS_ADMIN, ItemKind, System, SystemItem, sudo};
+use crate::ties::maybe_yours;
+use crate::trust;
 use anyhow::{Context, bail};
 use apply::apply;
 use plan::{KeepReason, Originals, RemovalPlan, Step, Thing, plan};
@@ -59,6 +63,10 @@ pub fn remove(
     let mut receipt = store.load(name)?;
     let names = known_names(&receipt);
     receipt.changes.check_items(names, &places);
+    if receipt.changes.maybe_yours.is_none() {
+        let maybe_yours = maybe_yours(&receipt, system.is_admin(), &places);
+        receipt.changes.maybe_yours = Some(maybe_yours);
+    }
     let changes = &receipt.changes;
     let folders = changes.elsewhere.folders.iter().map(|tree| &tree.root);
     let closed = changes.closed.iter();
@@ -103,6 +111,11 @@ pub fn remove(
         .filter(|step| matches!(step, Step::OfficialUninstaller { .. }))
         .collect();
     if ourselves::is_in(&first.steps, &places) {
+        block::check_someone_is_here(store)?;
+        // Without `--yes`, it asks about all of it anyway.
+        if yes && !block::may_turn_off(store)? {
+            return Ok(false);
+        }
         print(&report::receipts_left(others.len()))?;
         if auto::is_on(&places, is_admin) {
             print("This also turns off the automatic receipts in Claude Code.\n")?;
@@ -115,21 +128,27 @@ pub fn remove(
         eprintln!("Nothing was changed.");
         return Ok(false);
     }
-    let mut declined = Vec::new();
+    let (mut approved, mut declined) = (Vec::new(), Vec::new());
     if !yes {
         let may_go = |path: &Path| is_admin || !places.needs_admin(path);
         let answers = ask_about_elsewhere(&first, &receipt, home, may_go, name)?;
         (places.drives.agreed, declined) = answers;
+        let more = (!places.drives.agreed.is_empty())
+            .then(|| decide(&receipt, &now, &places, &[], system));
+        let shown = more.as_ref().unwrap_or(&first);
+        let (yours, is_agreed) = ask_about(shown, Doubt::MaybeYours)?;
+        match is_agreed {
+            true => approved.extend(yours),
+            false => declined.extend(yours),
+        }
+        if let (later, true) = ask_about(shown, Doubt::Later)? {
+            approved.extend(later);
+        }
     }
-    let approved = match places.drives.agreed.is_empty() {
-        _ if yes => Vec::new(),
-        true => ask_about_later_files(&first)?,
-        false => ask_about_later_files(&decide(&receipt, &now, &places, &[], system))?,
-    };
     let mut agreed = decide(&receipt, &now, &places, &approved, system);
-    agreed.note_declined(&declined);
+    agreed.note_declined(&declined, &places);
     if agreed.steps.is_empty() {
-        return nothing_to_do(&receipt, &agreed, yes, store);
+        return nothing_to_do(&receipt, &agreed, yes, home, store);
     }
 
     // Someone could have put a link in our folder while the question was open.
@@ -142,7 +161,7 @@ pub fn remove(
     // Look again: the uninstaller did some of the work, and time has passed.
     let now = look(&receipt, &places, system)?;
     let mut last = decide(&receipt, &now, &places, &approved, system);
-    last.note_declined(&declined);
+    last.note_declined(&declined, &places);
     if !last
         .steps
         .iter()
@@ -169,7 +188,7 @@ pub fn remove(
     let steps = &last.steps;
     let is_ours = ourselves::is_in(steps, &places);
     // First, because without the program every command of an agent would end with a message.
-    if is_ours && let Err(error) = auto::turn_off(&places, is_admin) {
+    if is_ours && let Err(error) = auto::turn_off(&places, is_admin, store) {
         let why = report::error(&error);
         eprintln!("{APP}: the hooks for Claude Code are still in its settings: {why}");
     }
@@ -189,7 +208,8 @@ pub fn remove(
     let outcome = apply(
         steps, &places, system, trash, store, &saved_as, &originals, &mut note,
     );
-    print(&report::outcome(&receipt, &last, &outcome, home, farewell))?;
+    let shown = trust::quiet(&receipt, store);
+    print(&report::outcome(&shown, &last, &outcome, home, farewell))?;
     let is_open = last.kept.iter().any(|kept| kept.reason.is_open());
     let is_done = !is_open && outcome.failed.is_empty() && outcome.needed.is_empty();
     if !is_done {
@@ -209,6 +229,7 @@ fn nothing_to_do(
     receipt: &Receipt,
     plan: &RemovalPlan,
     yes: bool,
+    home: &Path,
     store: &Store,
 ) -> anyhow::Result<bool> {
     let name = report::clean(&receipt.name);
@@ -228,6 +249,8 @@ fn nothing_to_do(
         "Took \"{name}\" off the list. Its record and backups are now in {}\n",
         report::clean(&folder.to_string_lossy())
     ))?;
+    let signs = trust::quiet(receipt, store).signs;
+    print(&advice::after_removal(&signs, home))?;
     Ok(true)
 }
 
@@ -378,30 +401,42 @@ fn ask_about_elsewhere(
     Ok((agreed, declined))
 }
 
-fn ask_about_later_files(plan: &RemovalPlan) -> anyhow::Result<Vec<PathBuf>> {
+#[derive(Clone, Copy, PartialEq)]
+enum Doubt {
+    MaybeYours,
+    Later,
+}
+
+/// One question for all that may be yours for the same reason. Returns what it was about, and whether
+/// that may go.
+fn ask_about(plan: &RemovalPlan, doubt: Doubt) -> anyhow::Result<(Vec<PathBuf>, bool)> {
     let mut paths = Vec::new();
     let mut bytes = 0;
     for kept in &plan.kept {
-        if let (Thing::Path(path), KeepReason::AppearedLater | KeepReason::EditedSince) =
-            (&kept.what, &kept.reason)
+        let why = match kept.reason {
+            KeepReason::AppearedLater | KeepReason::EditedSince => Doubt::Later,
+            KeepReason::MaybeYours { .. } => Doubt::MaybeYours,
+            _ => continue,
+        };
+        if let Thing::Path(path) = &kept.what
+            && why == doubt
         {
             paths.push(path.clone());
             bytes += kept.bytes;
         }
     }
     if paths.is_empty() {
-        return Ok(paths);
+        return Ok((paths, false));
     }
     let these = report::count(paths.len(), "item");
     let size = report::size(bytes);
-    eprintln!(
-        "{these} ({size}) appeared or changed after the install, and may hold your own data."
-    );
-    Ok(if ask("Remove those too?")? {
-        paths
-    } else {
-        Vec::new()
-    })
+    let what = match doubt {
+        Doubt::MaybeYours => "came at the same time as the install, but may be yours",
+        Doubt::Later => "appeared or changed after the install, and may hold your own data",
+    };
+    eprintln!("{these} ({size}) {what}.");
+    let is_agreed = ask("Remove those too?")?;
+    Ok((paths, is_agreed))
 }
 
 fn check_admin(

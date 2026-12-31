@@ -358,7 +358,9 @@ fn a_new_folder_with_keys_for_administrators_stays() {
     let run = assert_ok(pc.tool(&["run", "--name", "demo", &install]));
     let line = "administrators_authorized_keys   new file, +1 line";
     assert!(run.err.contains(line), "{}", run.err);
-    let removed = remove(&pc);
+    // Nothing but the time ties that folder to the install, so it is asked about.
+    let removed = pc.answer(&["remove", "demo"], "y\ny\n");
+    assert_eq!(removed.code, 0, "{}{}", removed.out, removed.err);
     assert!(removed.out.contains("Removed \"demo\""), "{}", removed.out);
     assert!(pc.path(ADMIN_KEYS).exists());
     assert!(!pc.path("programs/ssh/sshd_config").exists());

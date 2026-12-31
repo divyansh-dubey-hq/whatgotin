@@ -1,8 +1,10 @@
 //! Turns receipts for what an agent installs on and off. For that, Claude Code has to start us before
 //! and after every command, and that is written in its settings.
+use crate::block;
 use crate::held::{elsewhere, open_settings, read_settings, write_over};
 use crate::json_text::{self, Step};
 use crate::places::{APP, Places};
+use crate::receipt::Store;
 use crate::removal::ask;
 use crate::report::{print, tilde};
 use crate::system::sudo;
@@ -66,7 +68,7 @@ fn handlers(settings: &Value) -> impl Iterator<Item = (&str, &Value)> {
     })
 }
 
-fn is_ours(handler: &Value) -> bool {
+pub fn is_ours(handler: &Value) -> bool {
     let name = handler["command"]
         .as_str()
         .and_then(|line| line.rsplit(['/', '\\']).next());
@@ -75,7 +77,7 @@ fn is_ours(handler: &Value) -> bool {
 }
 
 /// What is said about it, without changing anything.
-pub fn status(places: &Places, is_admin: bool) -> anyhow::Result<String> {
+pub fn status(places: &Places, is_admin: bool, store: &Store) -> anyhow::Result<String> {
     let turn_on = format!("Turn it on with: {APP} auto on\n");
     let Some(text) = read(places, is_admin)? else {
         return Ok(format!("Automatic receipts are off. {turn_on}"));
@@ -87,13 +89,25 @@ pub fn status(places: &Places, is_admin: bool) -> anyhow::Result<String> {
         State::Off => format!("Automatic receipts are off. {turn_on}"),
         _ if settings["disableAllHooks"] == true => format!(
             "Automatic receipts are on, but all hooks are turned off in {}, with \
-             \"disableAllHooks\". So nothing is recorded.\n",
+             \"disableAllHooks\". So nothing is recorded or stopped.\n",
             tilde(&file(places), &places.roots[0])
         ),
-        State::On => format!(
-            "Automatic receipts are on. What Claude Code installs is recorded.\n\
-             Turn it off with: {APP} auto off\n"
-        ),
+        State::On => {
+            let stops = match block::is_on(store) {
+                true => format!(
+                    "Commands that would hand over your computer are stopped before they run, if it can tell. \
+                     Turn that\noff with: {APP} auto block off\n"
+                ),
+                false => format!(
+                    "No command is stopped. To stop those that would hand over your computer: {APP} auto \
+                     block on\n"
+                ),
+            };
+            format!(
+                "Automatic receipts are on. What Claude Code installs is recorded.\n{stops}\
+                 Turn all of it off with: {APP} auto off\n"
+            )
+        }
         State::Outdated => format!(
             "Automatic receipts are on, but not quite as they should be. Set that right with: \
              {APP} auto on\n"
@@ -135,8 +149,8 @@ pub fn turn_on(yes: bool, places: &Places, is_admin: bool) -> anyhow::Result<boo
     print(&format!(
         "Claude Code will start {APP} before and after every command. Most of them go by without \
          notice.\nIf one installs something, {APP} looks at your computer before and after it, and \
-         saves a\nreceipt. That takes a few seconds each time. It never changes or stops a \
-         command, and\nnothing leaves your computer.\n\n\
+         saves a\nreceipt. That takes a few seconds each time. It never changes a command, and \
+         only stops one\nif you turn that on later. Nothing leaves your computer.\n\n\
          This will add {} hooks to {name}\n\n",
         EVENTS.len()
     ))?;
@@ -157,6 +171,29 @@ pub fn turn_on(yes: bool, places: &Places, is_admin: bool) -> anyhow::Result<boo
     Ok(true)
 }
 
+/// Also stops some commands from now on. That needs the hooks.
+pub fn turn_on_block(places: &Places, is_admin: bool, store: &Store) -> anyhow::Result<()> {
+    let program = program(places)?;
+    let text = read(places, is_admin)?.unwrap_or_else(|| "{}".into());
+    let settings = parse(&text, places)?;
+    if state(&settings, &program) != State::On {
+        bail!("this needs the automatic receipts. First run: {APP} auto on");
+    }
+    if settings["disableAllHooks"] == true {
+        bail!(
+            "all hooks are turned off in {}, with \"disableAllHooks\", so this can't work. Take that out \
+             first",
+            tilde(&file(places), &places.roots[0])
+        );
+    }
+    block::turn_on(store)?;
+    print(&format!(
+        "{}\nThis works at once, in every session that has the automatic receipts.\n\
+         Turn it off with: {APP} auto block off\n",
+        block::explained()
+    ))
+}
+
 /// Whether there is anything of ours in the settings.
 pub fn is_on(places: &Places, is_admin: bool) -> bool {
     let Ok(Some(text)) = read(places, is_admin) else {
@@ -167,7 +204,14 @@ pub fn is_on(places: &Places, is_admin: bool) -> bool {
 }
 
 /// Takes exactly ours out. Returns whether there was anything.
-pub fn turn_off(places: &Places, is_admin: bool) -> anyhow::Result<bool> {
+pub fn turn_off(places: &Places, is_admin: bool, store: &Store) -> anyhow::Result<bool> {
+    let had_hooks = take_out(places, is_admin)?;
+    // The next time, it starts without this again.
+    block::turn_off(store)?;
+    Ok(had_hooks)
+}
+
+fn take_out(places: &Places, is_admin: bool) -> anyhow::Result<bool> {
     let Some(text) = read(places, is_admin)? else {
         return Ok(false);
     };

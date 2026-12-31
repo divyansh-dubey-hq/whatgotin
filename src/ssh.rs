@@ -318,6 +318,25 @@ fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
     lines.filter(|line| !line.is_empty())
 }
 
+/// Every key that lets its owner sign in as you, with the file that it is in, and the files that we
+/// couldn't read.
+pub fn keys_to_sign_in(places: &Places) -> (Vec<(PathBuf, String)>, Vec<PathBuf>) {
+    let (mut keys, mut closed) = (Vec::new(), Vec::new());
+    let files = SIGN_IN.iter().map(|name| places.ssh_folder.join(name));
+    for file in files.chain(places.admin_keys.clone()) {
+        match held::read_plain(&file, MOST_TEXT) {
+            Ok(text) => keys.extend(
+                lines(&text)
+                    .filter_map(with_key)
+                    .map(|key| (file.clone(), key)),
+            ),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => closed.push(file),
+        }
+    }
+    (keys, closed)
+}
+
 /// The line, if there is a public key in it, such as `ssh-ed25519 AAAAC3...`. In doubt there is one,
 /// but a private key has no space in front of it.
 fn with_key(line: &[u8]) -> Option<String> {

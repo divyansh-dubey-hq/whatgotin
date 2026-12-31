@@ -1,7 +1,7 @@
 //! Extensions of code editors, such as `code --install-extension ms-python.python`. The editors update
 //! those that are there by themselves all the time, so a new folder alone says nothing.
 use crate::changes::Snapshot;
-use crate::places::Places;
+use crate::places::{Places, is_inside};
 use crate::snapshot::Kind;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -57,6 +57,14 @@ pub fn new_ones(before: &Snapshot, after: &Snapshot, places: &Places) -> Vec<Pat
         );
     }
     new
+}
+
+/// Whether this is in the folder of an extension.
+pub fn is_one(path: &Path, places: &Places) -> bool {
+    EDITORS.iter().any(|editor| {
+        let folder = places.roots[0].join(editor).join("extensions");
+        is_inside(path, &folder) && !is_inside(&folder, path)
+    })
 }
 
 /// `ms-python.python-2026.1.0-win32-x64` without its version.

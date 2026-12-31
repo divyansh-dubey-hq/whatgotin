@@ -12,18 +12,46 @@ use std::path::{Path, PathBuf};
 pub struct Around {
     pub folder: PathBuf,
     pub home: PathBuf,
+    /// The folder of the script that we are in.
+    pub script: Option<PathBuf>,
+}
+
+/// A file that a command runs, and the commands in it.
+pub struct Script {
+    pub file: PathBuf,
+    pub commands: Commands,
+    /// It came with a skill or a plugin of Claude Code. An agent runs those all the time, and they
+    /// hardly ever install something.
+    pub is_of_agent: bool,
+}
+
+/// The commands in the text of a script.
+pub struct Commands {
+    pub text: String,
+    pub language: Language,
+    /// A program in Python or JavaScript has many words that could be commands. These are only the ones
+    /// that it surely starts. Missing for other scripts, where that is all of them.
+    pub sure: Option<String>,
 }
 
 /// This is called before each command of an agent, so it has to be quick.
 const MOST_BYTES: u64 = 200_000;
 
-/// The text of what this command runs from a file. `words` begin with the program itself.
-pub fn run_by(program: &str, words: &[String], around: &Around) -> Vec<(String, Language)> {
+/// What this command runs from a file. `words` begin with the program itself.
+pub fn run_by(program: &str, words: &[String], around: &Around) -> Vec<Script> {
     let Some((first, arguments)) = words.split_first() else {
         return Vec::new();
     };
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let in_shell = |texts: Vec<String>| texts.into_iter().map(|text| (text, Shell)).collect();
+    let in_shell = |found: Option<(PathBuf, Vec<String>)>| {
+        let (file, texts) = found.unwrap_or_default();
+        let script = |text| Script {
+            file: file.clone(),
+            commands: Commands::new(text, Shell),
+            is_of_agent: false,
+        };
+        texts.into_iter().map(script).collect()
+    };
     let script = match program {
         "make" | "gmake" | "just" => {
             return in_shell(targets(program == "just", &arguments, around));
@@ -39,6 +67,13 @@ pub fn run_by(program: &str, words: &[String], around: &Around) -> Vec<(String, 
             with_ending(&arguments[..end.unwrap_or(arguments.len())], &[".py"])
                 .map(|file| (file, false))
         }
+        "node"
+            if arguments
+                .iter()
+                .any(|word| ["--check", "-c"].contains(word)) =>
+        {
+            None
+        }
         "node" => with_ending(&arguments, &[".js", ".mjs", ".cjs"]).map(|file| (file, false)),
         _ => is_script(first).then_some((first.as_str(), false)),
     };
@@ -51,12 +86,16 @@ pub fn run_by(program: &str, words: &[String], around: &Around) -> Vec<(String, 
 /// Where `cd` leads to.
 pub fn folder_of(word: Option<&str>, around: &Around) -> Option<Around> {
     let folder = match word {
+        // `cd "$(dirname "$0")"`
+        Some(word) if word.starts_with('$') => {
+            resolve(word, around).or_else(|| around.script.clone())?
+        }
         Some(word) => resolve(word, around)?,
         None => around.home.clone(),
     };
     Some(Around {
         folder,
-        home: around.home.clone(),
+        ..around.clone()
     })
 }
 
@@ -64,10 +103,14 @@ pub fn folder_of(word: Option<&str>, around: &Around) -> Option<Around> {
 fn shell_file<'a>(arguments: &[&'a str]) -> Option<&'a str> {
     let mut before = "";
     for word in arguments {
-        if word.starts_with('-') && !word.starts_with("--") && word.ends_with('c') {
+        let is_short = |word: &str| word.starts_with('-') && !word.starts_with("--");
+        // With `-n`, it only looks for mistakes.
+        if is_short(word) && (word.ends_with('c') || word.contains('n')) {
             return None;
         }
-        if !word.starts_with(['-', '+']) && !["-O", "-o"].contains(&before) {
+        // `-euo pipefail`
+        let has_word = is_short(before) && before.ends_with(['O', 'o']);
+        if !word.starts_with(['-', '+']) && !has_word {
             return Some(word);
         }
         before = word;
@@ -101,6 +144,14 @@ fn resolve(word: &str, around: &Around) -> Option<PathBuf> {
         {
             return Some(around.home.join(rest.trim_start_matches('/')));
         }
+    }
+    // `"$DIR/more.sh"` is most often next to the script. We only read it if it is there.
+    if word.starts_with('$')
+        && let Some((_, rest)) = word.split_once('/')
+        && let Some(folder) = &around.script
+        && !rest.contains('$')
+    {
+        return Some(folder.join(rest));
     }
     if word.contains('$') {
         return None;
@@ -148,6 +199,18 @@ fn is_of_a_program(file: &Path, home: &Path) -> bool {
         ])
         || first
             .is_some_and(|name| name.starts_with('.') || ["AppData", "Library"].contains(&&*name))
+            && !is_of_agent(file, home)
+            && !is_temporary(file, home)
+}
+
+/// An agent writes many of its scripts there.
+fn is_temporary(file: &Path, home: &Path) -> bool {
+    file.starts_with(home.join("AppData/Local/Temp"))
+}
+
+/// Whether this is in the folder of Claude Code, where it keeps skills and plugins.
+fn is_of_agent(file: &Path, home: &Path) -> bool {
+    file.starts_with(home.join(".claude"))
 }
 
 fn read(file: &Path, home: &Path) -> Option<String> {
@@ -158,32 +221,68 @@ fn read(file: &Path, home: &Path) -> Option<String> {
     let mut bytes = Vec::new();
     let file = fs::File::open(file).ok()?;
     file.take(MOST_BYTES).read_to_end(&mut bytes).ok()?;
+    if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        // Windows PowerShell saves text like this with `>`.
+        let units = rest.as_chunks::<2>().0.iter();
+        let units: Vec<u16> = units.map(|unit| u16::from_le_bytes(*unit)).collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
     let is_text = !bytes.contains(&0);
-    is_text.then(|| String::from_utf8_lossy(&bytes).into_owned())
+    let bytes = bytes.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&bytes);
+    is_text.then(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// `by_shell` says that a shell opens this file, whatever it is called.
-fn open(word: &str, by_shell: bool, around: &Around) -> Option<(String, Language)> {
+fn open(word: &str, by_shell: bool, around: &Around) -> Option<Script> {
     let file = resolve(word, around)?;
     let text = read(&file, &around.home)?;
-    commands_in(&file, text, by_shell)
+    let mut commands = commands_in(&file, text, by_shell)?;
+    // These are often tests that an agent has just written, with all kinds of words in them.
+    if is_temporary(&file, &around.home)
+        && let Some(sure) = commands.sure.take()
+    {
+        commands.text = sure;
+    }
+    Some(Script {
+        commands,
+        is_of_agent: is_of_agent(&file, &around.home),
+        file,
+    })
+}
+
+impl Commands {
+    fn new(text: String, language: Language) -> Commands {
+        Commands {
+            text,
+            language,
+            sure: None,
+        }
+    }
+
+    fn of_program(text: &str, is_python: bool) -> Commands {
+        Commands {
+            text: calls(text, is_python, false),
+            language: Shell,
+            sure: Some(calls(text, is_python, true)),
+        }
+    }
 }
 
 /// The commands in the text of this file. Nothing if it isn't a script that we know.
-pub fn commands_in(file: &Path, text: String, by_shell: bool) -> Option<(String, Language)> {
+pub fn commands_in(file: &Path, text: String, by_shell: bool) -> Option<Commands> {
     let ending = file.extension().unwrap_or_default().to_string_lossy();
     let start = text.lines().next().unwrap_or_default();
     let is_by = |program: &str| start.starts_with("#!") && start.contains(program);
     Some(match ending.to_lowercase().as_str() {
-        "ps1" => (text, PowerShell),
-        "bat" | "cmd" => (without_batch_words(&text), PowerShell),
-        "py" => (calls(&text, true), Shell),
-        "js" | "mjs" | "cjs" => (calls(&text, false), Shell),
-        _ if by_shell => (text, Shell),
-        _ if is_by("python") => (calls(&text, true), Shell),
-        _ if is_by("node") => (calls(&text, false), Shell),
-        "sh" | "bash" | "zsh" => (text, Shell),
-        _ if is_by("sh") => (text, Shell),
+        "ps1" => Commands::new(text, PowerShell),
+        "bat" | "cmd" => Commands::new(without_batch_words(&text), PowerShell),
+        "py" => Commands::of_program(&text, true),
+        "js" | "mjs" | "cjs" => Commands::of_program(&text, false),
+        _ if by_shell => Commands::new(text, Shell),
+        _ if is_by("python") => Commands::of_program(&text, true),
+        _ if is_by("node") => Commands::of_program(&text, false),
+        "sh" | "bash" | "zsh" => Commands::new(text, Shell),
+        _ if is_by("sh") => Commands::new(text, Shell),
         _ => return None,
     })
 }
@@ -202,7 +301,10 @@ fn without_batch_words(text: &str) -> String {
 
 /// The commands that a program in Python or JavaScript starts, one in each line: `brew install jq` for
 /// `run(["brew", "install", "jq"])`. If it starts none, the words in it are only words.
-fn calls(text: &str, is_python: bool) -> String {
+///
+/// These can still be words for something else. With `only_sure`, they have to be in a call that starts
+/// a program.
+fn calls(text: &str, is_python: bool, only_sure: bool) -> String {
     const START_OTHERS: &[&str] = &[
         "Bun.$",
         "child_process",
@@ -227,6 +329,7 @@ fn calls(text: &str, is_python: bool) -> String {
         at + end.len()
     };
     let (mut all, mut words, mut at) = (String::new(), Vec::new(), 0);
+    let mut is_start = false;
     while at < letters.len() {
         let letter = letters[at];
         match letter {
@@ -237,6 +340,8 @@ fn calls(text: &str, is_python: bool) -> String {
                 at = skip_to(at + 3, &letter.to_string().repeat(3));
             }
             '"' | '\'' | '`' => {
+                // `$`…`` in Bun and zx.
+                is_start |= letter == '`' && at > 0 && letters[at - 1] == '$';
                 let mut word = String::new();
                 at += 1;
                 while let Some(next) = letters.get(at).filter(|next| **next != letter) {
@@ -253,16 +358,71 @@ fn calls(text: &str, is_python: bool) -> String {
                 words.push(word);
             }
             // The next word belongs to the same command.
-            ',' | '[' | ']' | '(' => at += 1,
+            ',' | '[' | ']' | '(' => {
+                is_start |= letter == '(' && words.is_empty() && starts_others(&letters[..at]);
+                at += 1;
+            }
             _ if letter.is_whitespace() => at += 1,
+            // `run(f"…")`
+            'F' | 'R' | 'f' | 'r'
+                if is_python
+                    && letters
+                        .get(at + 1)
+                        .is_some_and(|next| ['"', '\''].contains(next))
+                    && (at == 0 || !letters[at - 1].is_alphanumeric()) =>
+            {
+                at += 1;
+            }
             _ => {
                 at += 1;
+                if only_sure && !is_start {
+                    words.clear();
+                }
                 add_call(&mut all, &mut words);
+                is_start = false;
             }
         }
     }
-    add_call(&mut all, &mut words);
+    if !only_sure || is_start {
+        add_call(&mut all, &mut words);
+    }
     all
+}
+
+/// Whether the name of a function that starts a program is right at the end, such as `subprocess.run`.
+/// Some names are common, so what is in front of the dot matters too: `/x/.exec("…")` starts nothing.
+fn starts_others(before: &[char]) -> bool {
+    const NAMES: &[&str] = &[
+        "Popen",
+        "check_call",
+        "check_output",
+        "execFile",
+        "execFileSync",
+        "execSync",
+        "execa",
+        "execaCommand",
+        "execaCommandSync",
+        "execaSync",
+        "getoutput",
+        "getstatusoutput",
+        "popen",
+        "spawnSync",
+    ];
+    let is_letter = |c: &&char| c.is_alphanumeric() || "_.".contains(**c);
+    let name: String = before.iter().rev().take_while(is_letter).take(80).collect();
+    let name: String = name.chars().rev().collect();
+    let (of, name) = match name.rsplit_once('.') {
+        Some((of, name)) => (of.rsplit('.').next(), name),
+        None => (None, &*name),
+    };
+    let is_of = |names: &[&str]| of.is_none_or(|of| names.contains(&of));
+    match name {
+        "call" => of == Some("subprocess"),
+        "exec" | "spawn" => is_of(&["Bun", "child_process", "cp"]),
+        "run" => is_of(&["subprocess"]),
+        "system" => is_of(&["os"]),
+        name => NAMES.contains(&name),
+    }
 }
 
 fn add_call(all: &mut String, words: &mut Vec<String>) {
@@ -294,7 +454,8 @@ struct Rules {
     values: HashMap<String, String>,
 }
 
-fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Vec<String> {
+/// The file, and the lines in it that run.
+fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Option<(PathBuf, Vec<String>)> {
     let mut folder = around.clone();
     let mut names: Vec<&str> = match is_just {
         true => vec!["justfile", "Justfile", ".justfile"],
@@ -309,14 +470,9 @@ fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Vec<String> {
         };
         match option {
             "-C" | "--directory" | "-f" | "--file" | "--makefile" | "--justfile" => {
-                let Some(value) = joined.or_else(|| words.next().copied()) else {
-                    return Vec::new();
-                };
+                let value = joined.or_else(|| words.next().copied())?;
                 if ["-C", "--directory"].contains(&option) {
-                    let Some(there) = folder_of(Some(value), &folder) else {
-                        return Vec::new();
-                    };
-                    folder = there;
+                    folder = folder_of(Some(value), &folder)?;
                 } else {
                     names = vec![value];
                 }
@@ -329,9 +485,10 @@ fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Vec<String> {
         }
     }
     let mut files = names.iter().filter_map(|name| resolve(name, &folder));
-    let Some(text) = files.find_map(|file| read(&file, &around.home)) else {
-        return Vec::new();
-    };
+    let (file, text) = files.find_map(|file| {
+        let text = read(&file, &around.home)?;
+        Some((file, text))
+    })?;
     let mut rules = Rules::read(&text, is_just);
     rules.values.extend(values);
     if wanted.is_empty() {
@@ -341,7 +498,8 @@ fn targets(is_just: bool, arguments: &[&str], around: &Around) -> Vec<String> {
     for target in wanted {
         rules.collect(&target, &mut seen, &mut lines);
     }
-    lines.iter().map(|line| rules.fill_in(line, 0)).collect()
+    let lines = lines.iter().map(|line| rules.fill_in(line, 0));
+    Some((file, lines.collect()))
 }
 
 impl Rules {
@@ -447,16 +605,13 @@ impl Rules {
 }
 
 /// What `npm run x` and the like run. A plain `npm install` runs some of these too.
-fn package(program: &str, arguments: &[&str], around: &Around) -> Vec<String> {
+fn package(program: &str, arguments: &[&str], around: &Around) -> Option<(PathBuf, Vec<String>)> {
     let mut folder = around.clone();
     let mut plain = Vec::new();
     let mut words = arguments.iter().take_while(|word| **word != "--");
     while let Some(word) = words.next() {
         if ["--prefix", "--cwd", "--dir", "-C"].contains(word) {
-            let Some(there) = words.next().and_then(|word| folder_of(Some(word), &folder)) else {
-                return Vec::new();
-            };
-            folder = there;
+            folder = folder_of(Some(words.next()?), &folder)?;
         } else if !word.starts_with('-') {
             plain.push(*word);
         }
@@ -470,17 +625,16 @@ fn package(program: &str, arguments: &[&str], around: &Around) -> Vec<String> {
             names.map(str::to_string).into()
         }
         _ if program != "npm" => with_hooks(Some(first)),
-        _ => return Vec::new(),
+        _ => return None,
     };
     let file = folder.folder.join("package.json");
-    let Some(text) = read(&file, &around.home) else {
-        return Vec::new();
-    };
+    let text = read(&file, &around.home)?;
     let package: Value = serde_json::from_str(&text).unwrap_or_default();
     let scripts = names
         .iter()
         .filter_map(|name| package["scripts"][name].as_str());
-    scripts.map(str::to_string).collect()
+    let scripts = scripts.map(str::to_string).collect();
+    Some((file, scripts))
 }
 
 fn with_hooks(name: Option<&str>) -> Vec<String> {
@@ -511,9 +665,26 @@ mod tests {
             let around = Around {
                 folder: self.0.path().join("app"),
                 home: self.0.path().join("home"),
+                script: None,
             };
             let found = look_at(line, language, Some(&around));
             (found.reach, found.about)
+        }
+
+        /// The files that lead to an install, from the folder of the project.
+        fn scripts(&self, line: &str) -> Vec<String> {
+            let around = Around {
+                folder: self.0.path().join("app"),
+                home: self.0.path().join("home"),
+                script: None,
+            };
+            let found = look_at(line, Language::Shell, Some(&around)).scripts;
+            let name = |file: &PathBuf| {
+                let below = file.strip_prefix(&around.folder).unwrap();
+                let parts: Vec<_> = below.iter().map(|part| part.to_string_lossy()).collect();
+                parts.join("/")
+            };
+            found.iter().map(name).collect()
         }
 
         /// Each line has to lead to this install.
@@ -619,6 +790,47 @@ mod tests {
         ]);
     }
 
+    /// Nobody waits for a receipt of a test that an agent has just written.
+    #[test]
+    fn words_in_a_temporary_program_are_only_words() {
+        let words = "import subprocess\nx = ['npm', 'install', '-g', 'x']\n";
+        let runs = "import subprocess\nsubprocess.run(['npm', 'install', '-g', 'x'])\n";
+        let project = Project::new(&[
+            ("home/AppData/Local/Temp/words.py", words),
+            ("home/AppData/Local/Temp/runs.py", runs),
+        ]);
+        project.finds_nothing(&["python ~/AppData/Local/Temp/words.py"]);
+        project.finds(
+            "npm install -g x",
+            Shell,
+            &["python ~/AppData/Local/Temp/runs.py"],
+        );
+    }
+
+    #[test]
+    fn names_the_scripts_that_an_install_is_in() {
+        let project = Project::new(&[
+            ("app/all.sh", "ls\n./hello.sh\n./tools/setup.sh\n"),
+            ("app/hello.sh", "echo hello"),
+            ("app/tools/setup.sh", "brew install jq"),
+            ("app/Makefile", "deps:\n\tbrew install jq\n"),
+            (
+                "app/package.json",
+                r#"{"scripts": {"setup": "bash all.sh"}}"#,
+            ),
+        ]);
+        let both = ["all.sh", "tools/setup.sh"];
+        assert_eq!(project.scripts("./all.sh"), both);
+        assert_eq!(project.scripts("./all.sh && bash all.sh"), both);
+        let all = ["package.json", "all.sh", "tools/setup.sh"];
+        assert_eq!(project.scripts("npm run setup"), all);
+        // Windows finds it by any spelling.
+        let makefile = project.scripts("make deps").concat().to_lowercase();
+        assert_eq!(makefile, "makefile");
+        assert_eq!(project.scripts("brew install jq"), [""; 0]);
+        assert_eq!(project.scripts("./hello.sh"), [""; 0]);
+    }
+
     #[test]
     fn opens_the_scripts_of_a_package() {
         let project = Project::new(&[
@@ -704,6 +916,23 @@ mod tests {
     }
 
     /// The project's own Python stays the project's own.
+    /// An agent often writes one there first. What comes with a skill is only read, and isn't recorded.
+    #[test]
+    fn a_script_in_the_temp_folder_counts() {
+        let install = "brew install jq\n";
+        let project = Project::new(&[
+            ("home/AppData/Local/Temp/x.sh", install),
+            ("home/AppData/Local/other/x.sh", install),
+            ("home/.claude/skills/demo/x.sh", install),
+        ]);
+        let line = "bash ~/AppData/Local/Temp/x.sh";
+        project.finds("brew install jq", Shell, &[line]);
+        project.finds_nothing(&[
+            "bash ~/AppData/Local/other/x.sh",
+            "bash ~/.claude/skills/demo/x.sh",
+        ]);
+    }
+
     #[test]
     fn knows_the_python_of_the_project() {
         let project = Project::new(&[

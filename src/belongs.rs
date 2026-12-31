@@ -16,44 +16,63 @@ use std::path::{Path, PathBuf};
 const HOME_SHELVES: &[&str] = &[
     "",
     "appdata/local",
-    "appdata/local/github cli/extensions",
     "appdata/local/programs",
-    "appdata/local/volta/tools/image/packages",
-    "appdata/local/yarn/data/global/node_modules",
     "appdata/locallow",
     "appdata/roaming",
-    "appdata/roaming/composer/vendor",
-    "appdata/roaming/npm/node_modules",
-    "appdata/roaming/uv/tools",
     ".agents/skills",
-    ".bun/install/global/node_modules",
     ".claude/skills",
     ".codex/skills",
-    ".composer/vendor",
     ".config",
-    ".config/composer/vendor",
-    ".config/yarn/global/node_modules",
-    ".dotnet/tools/.store",
-    ".krew/store",
     ".local",
     ".local/lib",
-    ".local/lib/node_modules",
     ".local/share",
-    ".local/share/gh/extensions",
-    ".local/share/pipx/venvs",
-    ".local/share/uv/tools",
     ".local/state",
-    ".pyenv/versions",
-    ".volta/tools/image/packages",
     "documents/powershell/modules",
     "documents/windowspowershell/modules",
     "library",
     "library/application support",
+];
+/// The same, but only a package manager puts something there.
+const HOME_PACKAGE_SHELVES: &[&str] = &[
+    "appdata/local/github cli/extensions",
+    "appdata/local/volta/tools/image/packages",
+    "appdata/local/yarn/data/global/node_modules",
+    "appdata/roaming/composer/vendor",
+    "appdata/roaming/npm/node_modules",
+    "appdata/roaming/uv/tools",
+    ".bun/install/global/node_modules",
+    ".composer/vendor",
+    ".config/composer/vendor",
+    ".config/yarn/global/node_modules",
+    ".dotnet/tools/.store",
+    ".krew/store",
+    ".local/lib/node_modules",
+    ".local/share/gh/extensions",
+    ".local/share/pipx/venvs",
+    ".local/share/uv/tools",
+    ".pyenv/versions",
+    ".volta/tools/image/packages",
     "pipx/venvs",
     "scoop/apps",
 ];
 /// Folders in the home folder where a single new file is a new command, menu entry or startup item.
 const HOME_LAUNCHERS: &[&str] = &[
+    "appdata/roaming/microsoft/windows/start menu/programs",
+    "appdata/roaming/microsoft/windows/start menu/programs/startup",
+    ".claude/agents",
+    ".claude/commands",
+    ".config/autostart",
+    ".config/fish/completions",
+    ".config/fish/conf.d",
+    ".config/systemd/user",
+    ".local/bin",
+    ".local/share/applications",
+    ".local/share/bash-completion/completions",
+    ".local/share/man/man1",
+    "library/launchagents",
+];
+/// The same, but only a package manager puts something there.
+const HOME_PACKAGE_LAUNCHERS: &[&str] = &[
     "appdata/local/microsoft/winget/links",
     "appdata/local/microsoft/winget/packages",
     "appdata/local/volta/bin",
@@ -61,28 +80,16 @@ const HOME_LAUNCHERS: &[&str] = &[
     "appdata/local/volta/tools/user/packages",
     "appdata/local/yarn/bin",
     "appdata/roaming/composer/vendor/bin",
-    "appdata/roaming/microsoft/windows/start menu/programs",
-    "appdata/roaming/microsoft/windows/start menu/programs/startup",
     "appdata/roaming/npm",
     ".asdf/shims",
     ".bun/bin",
     ".cargo/bin",
-    ".claude/agents",
-    ".claude/commands",
     ".composer/vendor/bin",
-    ".config/autostart",
     ".config/composer/vendor/bin",
-    ".config/fish/completions",
-    ".config/fish/conf.d",
-    ".config/systemd/user",
     ".deno/bin",
     ".dotnet/tools",
     ".krew/bin",
-    ".local/bin",
     ".local/lib/*/site-packages",
-    ".local/share/applications",
-    ".local/share/bash-completion/completions",
-    ".local/share/man/man1",
     ".local/share/mise/shims",
     ".pyenv/pyenv-win/shims",
     ".pyenv/shims",
@@ -93,7 +100,6 @@ const HOME_LAUNCHERS: &[&str] = &[
     ".yarn/bin",
     "appdata/local/mise/shims",
     "go/bin",
-    "library/launchagents",
     "scoop/shims",
 ];
 /// Folders in the home folder that each hold one Node, Python or Ruby, or the like. npm, pip and gem put
@@ -169,16 +175,12 @@ const HOME_BUSY: &[&str] = &[
     "library/preferences",
     "library/saved application state",
 ];
-/// The same two lists for Program Files, `/usr/local`, `/etc` and the like.
+/// The same lists for Program Files, `/usr/local`, `/etc` and the like.
 const SHELVES: &[&str] = &[
     "",
     "application support",
-    "caskroom",
-    "cellar",
-    "chocolatey/lib",
     "common files",
     "etc",
-    "lib/node_modules",
     "libexec",
     "opt",
     "package cache",
@@ -188,13 +190,14 @@ const SHELVES: &[&str] = &[
     "utilities",
     "var",
 ];
+/// The same, but only a package manager puts something there.
+const PACKAGE_SHELVES: &[&str] = &["caskroom", "cellar", "chocolatey/lib", "lib/node_modules"];
 const LAUNCHERS: &[&str] = &[
     "apt/keyrings",
     "apt/sources.list.d",
     "apt/trusted.gpg.d",
     "bash_completion.d",
     "bin",
-    "chocolatey/bin",
     "cron.d",
     "default",
     "include",
@@ -203,8 +206,6 @@ const LAUNCHERS: &[&str] = &[
     "launchdaemons",
     "ld.so.conf.d",
     "lib",
-    "lib/*/dist-packages",
-    "lib/*/site-packages",
     "lib/pkgconfig",
     "logrotate.d",
     "microsoft/windows/start menu/programs",
@@ -219,6 +220,30 @@ const LAUNCHERS: &[&str] = &[
     "sudoers.d",
     "systemd/system",
     "yum.repos.d",
+];
+/// The same, but only a package manager puts something there.
+const PACKAGE_LAUNCHERS: &[&str] = &[
+    "chocolatey/bin",
+    "lib/*/dist-packages",
+    "lib/*/site-packages",
+];
+/// Of the lists for the home folder, the places where people and their agents also put work of their own.
+const WITH_YOUR_WORK: &[&str] = &[
+    ".agents/skills",
+    ".claude/agents",
+    ".claude/commands",
+    ".claude/skills",
+    ".codex/skills",
+    ".config",
+    ".config/autostart",
+    ".config/fish/completions",
+    ".config/fish/conf.d",
+    ".config/systemd/user",
+    ".local/bin",
+    ".local/share/applications",
+    "documents/powershell/modules",
+    "documents/windowspowershell/modules",
+    "library/launchagents",
 ];
 /// Folders that many programs write to all the time, wherever they are.
 const NOISY: &[&str] = &[
@@ -276,21 +301,38 @@ impl Spot {
             .any(|pattern| fits(pattern, parts))
     }
 
-    fn lists(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        if self.home {
-            (HOME_SHELVES, HOME_LAUNCHERS)
-        } else {
-            (SHELVES, LAUNCHERS)
-        }
-    }
-
     /// Whether the first `length` parts lead to a folder where each program makes one of its own.
     fn is_shelf(&self, length: usize) -> bool {
-        self.is_in(&[self.lists().0], length) || self.is_in_prefix(PREFIX_SHELVES, length)
+        let list = if self.home { HOME_SHELVES } else { SHELVES };
+        self.is_in(&[list], length) || self.is_package_shelf(length)
     }
 
     fn is_launcher(&self, length: usize) -> bool {
-        self.is_in(&[self.lists().1], length) || self.is_in_prefix(PREFIX_LAUNCHERS, length)
+        let list = if self.home { HOME_LAUNCHERS } else { LAUNCHERS };
+        self.is_in(&[list], length) || self.is_package_launcher(length)
+    }
+
+    fn is_package_shelf(&self, length: usize) -> bool {
+        let list = match self.home {
+            true => HOME_PACKAGE_SHELVES,
+            false => PACKAGE_SHELVES,
+        };
+        self.is_in(&[list], length) || self.is_in_prefix(PREFIX_SHELVES, length)
+    }
+
+    fn is_package_launcher(&self, length: usize) -> bool {
+        let list = match self.home {
+            true => HOME_PACKAGE_LAUNCHERS,
+            false => PACKAGE_LAUNCHERS,
+        };
+        self.is_in(&[list], length) || self.is_in_prefix(PREFIX_LAUNCHERS, length)
+    }
+
+    /// Whether people also put things of their own there, and not only programs.
+    fn is_for_you(&self, length: usize) -> bool {
+        let is_command = length > 0 && is_bin(&self.parts[length - 1]);
+        let is_open = length == 0 && !self.names[0].starts_with('.');
+        is_command || self.home && (is_open || self.is_in(&[WITH_YOUR_WORK], length))
     }
 
     fn is_busy(&self, length: usize) -> bool {
@@ -305,6 +347,41 @@ impl Spot {
                         .iter()
                         .any(|below| fits(below, &self.parts[at..length]))
             })
+    }
+
+    /// Whether only a package manager puts something there.
+    fn is_of_a_package(&self) -> bool {
+        (0..self.parts.len()).any(|at| {
+            self.is_package_shelf(at)
+                || self.is_package_launcher(at)
+                || self.is_in_prefix(&[""], at)
+                || self.home && self.is_in(&[HOME_PREFIXES], at + 1)
+        })
+    }
+
+    /// Whether one of the places for the folders of many programs is in here.
+    fn leads_to_shared(&self) -> bool {
+        match self.home {
+            true => self.leads_to(&[HOME_SHELVES, HOME_LAUNCHERS]),
+            false => self.leads_to(&[SHELVES, LAUNCHERS]),
+        }
+    }
+
+    fn leads_to_packages(&self) -> bool {
+        match self.home {
+            true => self.leads_to(&[HOME_PACKAGE_SHELVES, HOME_PACKAGE_LAUNCHERS, HOME_PREFIXES]),
+            false => self.leads_to(&[PACKAGE_SHELVES, PACKAGE_LAUNCHERS]),
+        }
+    }
+
+    fn leads_to(&self, lists: &[&[&str]]) -> bool {
+        lists.iter().copied().flatten().any(|pattern| {
+            let length = self.parts.len();
+            let mut wanted = pattern.split('/').filter(|part| !part.is_empty());
+            let start = wanted.by_ref().take(length);
+            let is_start = start.zip(&self.parts).all(|(w, p)| w == "*" || w == p);
+            is_start && wanted.next().is_some()
+        })
     }
 
     /// Whether this is a place for programs. The rest of the home folder is the user's.
@@ -367,19 +444,107 @@ pub fn belongs(path: &Path, is_folder: bool, own: &Own, places: &Places) -> bool
         return last > 0 || !is_yours || is_the_folder_of(&spot.names[0], own);
     }
     // A command named after the tool, in the `bin` folder of another program.
-    let in_bin = parents
-        .last()
-        .is_some_and(|p| ["bin", "sbin", "scripts", "shims"].contains(&p.as_str()));
+    let in_bin = parents.last().is_some_and(|folder| is_bin(folder));
     in_bin && is_tool(last) && (spot.is_for_programs() || folder == "bin")
+}
+
+fn is_bin(folder: &str) -> bool {
+    ["bin", "sbin", "scripts", "shims"].contains(&folder)
+}
+
+/// Something new that was judged by itself, and not only as a part of a new folder.
+pub struct Thing<'a> {
+    pub path: &'a Path,
+    /// Whether a package manager put something into this new folder.
+    pub has_packages: bool,
+    could_have_packages: bool,
+}
+
+pub fn things<'a>(trees: &'a [AddedTree], places: &Places) -> Vec<Thing<'a>> {
+    let mut things: Vec<Thing> = Vec::new();
+    for (path, _) in trees.iter().flat_map(|tree| &tree.entries) {
+        let last = things.last_mut();
+        if let Some(thing) = last.filter(|thing| path.starts_with(thing.path)) {
+            if thing.could_have_packages && !thing.has_packages {
+                let spot = Spot::of(path, places);
+                thing.has_packages = spot.is_some_and(|spot| spot.is_of_a_package());
+            }
+            continue;
+        }
+        let spot = Spot::of(path, places);
+        // Such as a new `AppData`, or a new `.claude`.
+        if is_shared(path, places) || spot.as_ref().is_some_and(Spot::leads_to_shared) {
+            continue;
+        }
+        things.push(Thing {
+            path,
+            has_packages: false,
+            could_have_packages: spot.is_some_and(|spot| spot.leads_to_packages()),
+        });
+    }
+    things
+}
+
+/// Whether the place of something new says enough. Only a package manager puts things there, or it is
+/// called exactly like the tool, or in a folder that is. `names` are whole ones.
+pub fn is_surely_its(path: &Path, names: &[String], places: &Places) -> bool {
+    let Some(spot) = Spot::of(path, places) else {
+        return false;
+    };
+    (0..spot.parts.len()).any(|at| {
+        let part = &spot.names[at];
+        let is_command = at > 0 && is_bin(&spot.parts[at - 1]);
+        let is_known_place = spot.is_shelf(at) || spot.is_launcher(at) || is_command;
+        // Such as `com.docker.docker.plist`, or `~/.docker-desktop`.
+        let is_for_programs = (spot.is_busy(at) || is_known_place) && !spot.is_for_you(at);
+        is_for_programs && names.iter().any(|name| holds(part, name))
+            || is_known_place && names.iter().any(|name| is_exactly(part, name))
+    }) || spot.is_of_a_package()
+}
+
+/// `Microsoft VS Code` is `vscode`, and `Python314` is `python`. But `docker-notes` isn't `docker`.
+fn is_exactly(part: &str, name: &str) -> bool {
+    let stem = part.rsplit_once('.').map_or(part, |(stem, _)| stem);
+    let stem = if stem.is_empty() { part } else { stem };
+    let name = bare(name);
+    let ways = [part, stem, &short(part), &short(stem)];
+    name.chars().count() > 1 && ways.iter().any(|way| bare(way) == name)
+}
+
+/// What a word of a command calls the tool: `rustup-init.exe` is `rustup`, but `claude-code` isn't
+/// `claude`.
+pub fn whole_name(word: &str) -> Option<String> {
+    const FILES: &[&str] = &[
+        "appimage", "bat", "cmd", "deb", "dmg", "exe", "git", "msi", "pkg", "ps1", "rpm", "sh",
+        "zip",
+    ];
+    const STARTS: &[&str] = &["download", "get", "install", "setup"];
+    let word = word.split('[').next().unwrap_or_default();
+    let mut words = words(word);
+    let is_in = |lists: &[&[&str]], word: &str| {
+        let word = word.to_lowercase();
+        lists.iter().any(|list| list.contains(&word.as_str()))
+    };
+    let is_end = |word: &&str| is_number(word) || is_in(&[FILES, ENDINGS, DULL], word);
+    while words.len() > 1 && words.last().is_some_and(is_end) {
+        words.pop();
+    }
+    while words.len() > 1 && is_in(&[STARTS], words[0]) {
+        words.remove(0);
+    }
+    let name = words.join(" ");
+    says_which(&name).then_some(name)
+}
+
+/// Without a number at the end.
+fn bare(text: &str) -> String {
+    let text = plain(text);
+    let bare = text.trim_end_matches(|c: char| c.is_ascii_digit());
+    bare.to_string()
 }
 
 /// `miniconda3` is for `miniconda`, but your `docker-notes` isn't for `docker`.
 fn is_the_folder_of(name: &str, own: &Own) -> bool {
-    let bare = |text: &str| {
-        let text = plain(text);
-        text.trim_end_matches(|c: char| c.is_ascii_digit())
-            .to_string()
-    };
     let mut names = own.names.iter().map(|tool| bare(tool));
     names.any(|tool| !tool.is_empty() && tool == bare(name))
 }
@@ -490,6 +655,8 @@ impl<'a> Clues<'a> {
             ItemKind::InstalledProgram => self.is_our_program(item),
             // Package managers wait for each other, and what comes with a package has other names.
             ItemKind::Package => true,
+            // Whoever made it, nothing says so.
+            ItemKind::Account => false,
         }
     }
 
@@ -538,12 +705,7 @@ impl<'a> Clues<'a> {
 
     /// Whether the install added the file that Linux reads this service from.
     fn has_unit_file(&self, service: &SystemItem) -> bool {
-        let file = match service.id.strip_prefix("user:") {
-            Some(name) => Path::new(".config/systemd/user").join(name),
-            None => Path::new("systemd/system").join(&service.id),
-        };
-        let mut roots = self.places.roots.iter();
-        roots.any(|root| self.has_file(&root.join(&file)))
+        unit_files(service, self.places).any(|file| self.has_file(&file))
     }
 
     fn has_file(&self, path: &Path) -> bool {
@@ -551,6 +713,15 @@ impl<'a> Clues<'a> {
         let mut entries = trees.flat_map(|tree| &tree.entries);
         entries.any(|(file, entry)| entry.kind != Kind::Dir && same_path(file, path))
     }
+}
+
+/// Where Linux could read this service from.
+pub fn unit_files(service: &SystemItem, places: &Places) -> impl Iterator<Item = PathBuf> {
+    let file = match service.id.strip_prefix("user:") {
+        Some(name) => Path::new(".config/systemd/user").join(name),
+        None => Path::new("systemd/system").join(&service.id),
+    };
+    places.roots.iter().map(move |root| root.join(&file))
 }
 
 /// Whether one of these paths is in this folder.
@@ -577,7 +748,7 @@ pub fn leads_into(item: &SystemItem, folder: &Path) -> bool {
             item.program_folder().is_some_and(is_its_place)
                 || item.uninstall_command().is_some_and(|c| runs_from_it(&c))
         }
-        ItemKind::RegistryKey | ItemKind::Package => false,
+        ItemKind::RegistryKey | ItemKind::Package | ItemKind::Account => false,
     }
 }
 
@@ -665,26 +836,28 @@ fn ways_to_say(name: &str) -> Vec<String> {
     names
 }
 
+/// What installers and folders have after the name.
+const ENDINGS: &[&str] = &[
+    "amd64",
+    "arm64",
+    "bit",
+    "edition",
+    "install",
+    "installer",
+    "setup",
+    "user",
+    "version",
+    "win",
+    "win32",
+    "win64",
+    "windows",
+    "x64",
+    "x86",
+];
+
 /// `Microsoft VS Code` is `VS Code`, and both `Python312` and `Python 3.12.1 (64-bit)` are `Python`.
 fn short(name: &str) -> String {
     const MAKERS: &[&str] = &["apple", "google", "microsoft", "mozilla"];
-    const ENDINGS: &[&str] = &[
-        "amd64",
-        "arm64",
-        "bit",
-        "edition",
-        "install",
-        "installer",
-        "setup",
-        "user",
-        "version",
-        "win",
-        "win32",
-        "win64",
-        "windows",
-        "x64",
-        "x86",
-    ];
     let is_in = |list: &[&str], word: &str| list.contains(&word.to_lowercase().as_str());
     let mut words = words(name);
     while words.len() > 1 && is_in(MAKERS, words[0]) {
@@ -781,7 +954,7 @@ fn says_which(name: &str) -> bool {
 }
 
 /// The end of a path or a key.
-fn last_part(id: &str) -> &str {
+pub fn last_part(id: &str) -> &str {
     id.rsplit(['/', '\\']).next().unwrap_or_default()
 }
 
@@ -830,7 +1003,7 @@ fn words(text: &str) -> Vec<&str> {
 
 /// Whether all of `name` is in `part`, with nothing in between: `7-Zip` is in `7-Zip.7z`, and
 /// `VS Code` in `VSCodeSourceFile`.
-fn holds(part: &str, name: &str) -> bool {
+pub fn holds(part: &str, name: &str) -> bool {
     let name = plain(name);
     let words = words(part);
     let starts_at = |start: usize| {

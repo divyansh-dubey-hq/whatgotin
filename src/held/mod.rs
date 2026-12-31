@@ -165,6 +165,36 @@ impl Folder {
     }
 }
 
+/// Opens a normal file for reading. A pipe or a device could make us wait forever.
+pub fn open_plain(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NONBLOCK | libc::O_NOCTTY,
+    );
+    if !fs::metadata(path)?.is_file() {
+        return Err(not_a_file());
+    }
+    let file = options.open(path)?;
+    // It could be another one by now.
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(not_a_file()),
+    }
+}
+
+/// Reads a normal file that isn't longer than this.
+pub fn read_plain(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let mut text = Vec::new();
+    let length = open_plain(path)?.take(most + 1).read_to_end(&mut text)?;
+    match length as u64 > most {
+        true => Err(io::Error::other("it is too long")),
+        false => Ok(text),
+    }
+}
+
 /// Opens a settings file. With admin rights only one that is really in the place its path says, or
 /// any program could make us read or write a file of the system. Without them, a link leads to
 /// nothing that your other programs can't change.

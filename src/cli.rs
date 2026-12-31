@@ -1,6 +1,9 @@
 //! The command line.
+use crate::advice;
 use crate::auto;
+use crate::block;
 use crate::changes::now_ms;
+use crate::control::{self, Sign};
 use crate::hook;
 use crate::open;
 use crate::owns;
@@ -12,6 +15,7 @@ use crate::run::{self, Kept, Options};
 use crate::secrets::{hide, without_passwords};
 use crate::setup::{Around, set_up};
 use crate::system::this_computer;
+use crate::trust::{self, Trusted};
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use std::io::{IsTerminal, Read, stdin, stdout};
@@ -112,6 +116,25 @@ enum Command {
         #[arg(long, conflicts_with = "full")]
         json: bool,
     },
+    /// Look for signs that something could take control of this computer. Changes nothing. Returns 1 if
+    /// there are signs, and 2 if there are none but it couldn't look at everything
+    Check {
+        /// Also list what starts by itself, as far as we know it, and who has signed it
+        #[arg(long)]
+        full: bool,
+        /// Print as JSON, for scripts
+        #[arg(long, conflicts_with = "full")]
+        json: bool,
+    },
+    /// Don't show a sign again that you know. Asks first, in a terminal. Without a name, list what you
+    /// trust
+    Trust {
+        /// Such as `anydesk`, or the name of a receipt
+        name: Option<String>,
+        /// Show it again from now on
+        #[arg(long, requires = "name")]
+        undo: bool,
+    },
     /// Put this program in its place, so that every terminal finds it. Shows what will happen and asks
     /// first. To take it away again: `remove whatgotin`
     Setup {
@@ -140,6 +163,19 @@ enum Auto {
     },
     /// Take the hooks out again
     Off,
+    /// Stop a command before it runs, if it would hand over your computer. Off unless you turn it on
+    Block {
+        #[command(subcommand)]
+        what: Switch,
+    },
+}
+
+#[derive(Subcommand)]
+enum Switch {
+    /// Stop commands on a few clear signs, such as one that turns off the firewall
+    On,
+    /// Stop no commands. Asks first, in a terminal
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -160,8 +196,12 @@ pub fn main() -> ExitCode {
             Err(error) => {
                 let _ = error.print();
                 // Not 2, as is usual. For an agent that starts us as a hook, that means: don't let
-                // this command run.
-                return ExitCode::from(u8::from(error.use_stderr()));
+                // this command run. For `check`, 1 would mean that it has found something.
+                let is_check = std::env::args_os()
+                    .nth(1)
+                    .is_some_and(|word| word == "check");
+                let code = if is_check { 2 } else { 1 };
+                return ExitCode::from(if error.use_stderr() { code } else { 0 });
             }
         },
     };
@@ -231,12 +271,13 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             };
             let system = this_computer();
             let receipt = run::record(run::parse(&command), options, &places, &*system, &store)?;
+            let shown = trust::quiet(&receipt, &store);
             if json {
                 print(&report::json(&without_passwords(&receipt))?)?;
-                eprint!("{}", report::warning(&receipt, home));
+                eprint!("{}", report::warning(&shown, home));
             } else {
                 // Not stdout, which may be piped into another program along with the installer's.
-                eprint!("\n{}", report::summary(&receipt, home));
+                eprint!("\n{}", report::summary(&shown, home));
             }
             // The full number, as Windows installers use codes above 255.
             std::process::exit(receipt.exit_code.unwrap_or(1));
@@ -257,25 +298,42 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             match open::stop(&places, &*this_computer(), &store)? {
                 Kept::Receipt(receipt) => {
                     eprintln!();
-                    print(&report::summary(&receipt, home))?;
+                    print(&report::summary(&trust::quiet(&receipt, &store), home))?;
                 }
                 Kept::Nothing => print("Nothing changed, so there is no receipt.\n")?,
-                Kept::Unclear(new) => print(&report::unclear(&new, home))?,
+                Kept::Unclear(new, starts) => print(&report::unclear(&new, &starts, home))?,
             }
         }
         Command::Auto { what } => {
             let is_admin = this_computer().is_admin();
             match what {
-                None => print(&auto::status(&places, is_admin)?)?,
+                None => print(&auto::status(&places, is_admin, &store)?)?,
                 Some(Auto::On { yes }) => {
                     if !auto::turn_on(yes, &places, is_admin)? {
                         return Ok(ExitCode::FAILURE);
                     }
                 }
-                Some(Auto::Off) => print(match auto::turn_off(&places, is_admin)? {
-                    true => "Automatic receipts are off now. The ones you have stay.\n",
-                    false => "Automatic receipts are already off.\n",
-                })?,
+                Some(Auto::Off) => {
+                    if !block::may_turn_off(&store)? {
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    print(match auto::turn_off(&places, is_admin, &store)? {
+                        true => "Automatic receipts are off now. The ones you have stay.\n",
+                        false => "Automatic receipts are already off.\n",
+                    })?;
+                }
+                Some(Auto::Block { what: Switch::On }) => {
+                    auto::turn_on_block(&places, is_admin, &store)?;
+                }
+                Some(Auto::Block { what: Switch::Off }) => {
+                    if !block::may_turn_off(&store)? {
+                        return Ok(ExitCode::FAILURE);
+                    }
+                    print(match block::turn_off(&store)? {
+                        true => "No command is stopped any more. Installs are still recorded.\n",
+                        false => "No command is stopped. That was off already.\n",
+                    })?;
+                }
             }
         }
         Command::Hook {
@@ -298,7 +356,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Finish { discard: false } => {
             let receipt = run::finish(&places, &*this_computer(), &store)?;
             eprintln!();
-            print(&report::summary(&receipt, home))?;
+            print(&report::summary(&trust::quiet(&receipt, &store), home))?;
         }
         Command::Remove { name, yes } => {
             let (mut system, trash) = (this_computer(), removal::this_trash());
@@ -316,15 +374,34 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             json,
         } => {
             let receipt = without_passwords(&store.load(&name)?);
-            print(&if json {
-                report::json(&receipt)?
-            } else if markdown {
+            if json {
+                print(&report::json(&receipt)?)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            let receipt = trust::quiet(&receipt, &store);
+            print(&if markdown {
                 report::markdown(&receipt, home)
             } else if full {
                 report::full(&receipt, home)
             } else {
                 report::summary(&receipt, home)
             })?;
+        }
+        Command::Check { full, json } => return Ok(check(full, json, &places, &store)),
+        Command::Trust { name: None, .. } => {
+            print(&trust::list(&Trusted::load(&store)?, home))?;
+        }
+        Command::Trust {
+            name: Some(name),
+            undo: true,
+        } => trust::undo(&name, home, &store)?,
+        Command::Trust {
+            name: Some(name),
+            undo: false,
+        } => {
+            if !trust::trust(&name, &places, &*this_computer(), &store)? {
+                return Ok(ExitCode::FAILURE);
+            }
         }
         Command::Setup { yes } => {
             let program = std::env::current_exe().and_then(std::fs::read);
@@ -340,6 +417,47 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Returns 1 if there is something to look at, and 2 if we found nothing but couldn't look at everything.
+fn check(full: bool, json: bool, places: &Places, store: &Store) -> ExitCode {
+    let home = &places.roots[0];
+    let trusted = Trusted::load(store).unwrap_or_else(|error| {
+        eprintln!("{APP}: {}", report::error(&error));
+        Trusted::default()
+    });
+    eprintln!("{APP}: looking at your computer...");
+    let found = control::check(places, &*this_computer(), &|sign| trusted.covers(sign));
+    let shown = found.and_then(|(look, known)| {
+        let (signs, scripts): (Vec<&Sign>, Vec<&Sign>) = look
+            .signs
+            .iter()
+            .partition(|sign| sign.could_take_control());
+        print(&match json {
+            true => report::json(&serde_json::json!({
+                "signs": signs,
+                "scripts": scripts,
+                "trusted": known.len(),
+                "looked_at": look.starts.len(),
+                "unclear": look.unclear(),
+                "not_looked_at": advice::not_seen(&look, home),
+            }))?,
+            false => advice::check(&look, known.len(), home, full),
+        })?;
+        // No news is only good news if we could look.
+        Ok(match signs.is_empty() {
+            true if look.is_whole() => 0,
+            true => 2,
+            false => 1,
+        })
+    });
+    match shown {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("{APP}: {}", report::error(&error));
+            ExitCode::from(2)
+        }
+    }
 }
 
 /// Every receipt, oldest first. Says so if one can't be read.

@@ -2,7 +2,7 @@
 use crate::changes::Snapshot;
 use crate::installs::Reach;
 use crate::places::APP;
-use crate::receipt::{Receipt, Store};
+use crate::receipt::{Ran, Receipt, Store};
 use crate::run::{CommandLine, Options, random_number};
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,11 @@ pub struct Started {
     /// Only for a recording that others begin and end.
     #[serde(default)]
     pub open: Option<Open>,
+    #[serde(default)]
+    pub ran: Ran,
+    /// Tells whether the list of what you trust was changed since then.
+    #[serde(default)]
+    pub trusted: Option<String>,
 }
 
 impl Started {
@@ -31,6 +36,14 @@ impl Started {
         match &self.open {
             Some(open) => open.commands.iter().map(|part| part.line.clone()).collect(),
             None => vec![self.command.text()],
+        }
+    }
+
+    /// Where they ran.
+    pub fn ran(&self) -> Vec<Ran> {
+        match &self.open {
+            Some(open) => open.commands.iter().map(|part| part.ran.clone()).collect(),
+            None => vec![self.ran.clone()],
         }
     }
 
@@ -78,6 +91,8 @@ pub struct Installing {
     pub line: String,
     /// Only the parts of it that install something.
     pub about: String,
+    #[serde(default)]
+    pub ran: Ran,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -164,6 +164,10 @@ fn a_second_run_keeps_protecting_my_edit() {
         exit_code: Some(0),
         complete: true,
         recordings: Vec::new(),
+        ran: Vec::new(),
+        signs: Vec::new(),
+        unclear: Vec::new(),
+        trusted: 0,
         changes: all,
     };
     let p = removal(&pc, &r, &[]);
@@ -193,6 +197,10 @@ fn what_could_not_be_read_before_is_not_new() {
         exit_code: Some(0),
         complete: true,
         recordings: Vec::new(),
+        ran: Vec::new(),
+        signs: Vec::new(),
+        unclear: Vec::new(),
+        trusted: 0,
         changes: c,
     };
     let p = removal(&pc, &r, &[]);
@@ -344,6 +352,10 @@ fn one_step_per_path_entry_after_two_runs() {
         exit_code: Some(0),
         complete: true,
         recordings: Vec::new(),
+        ran: Vec::new(),
+        signs: Vec::new(),
+        unclear: Vec::new(),
+        trusted: 0,
         changes: all,
     };
     assert_eq!(path_steps(&removal(&pc, &r, &[])).len(), 1);
@@ -374,6 +386,10 @@ fn a_second_run_does_not_claim_shared_folders() {
         exit_code: Some(0),
         complete: true,
         recordings: Vec::new(),
+        ran: Vec::new(),
+        signs: Vec::new(),
+        unclear: Vec::new(),
+        trusted: 0,
         changes: all,
     };
     let t = trashed(&removal(&pc, &r, &[]));
