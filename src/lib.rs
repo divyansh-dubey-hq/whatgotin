@@ -1,4 +1,5 @@
 pub mod advice;
+pub mod agent_settings;
 pub mod auto;
 pub mod belongs;
 pub mod block;

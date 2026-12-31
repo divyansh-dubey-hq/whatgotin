@@ -13,7 +13,8 @@ const MOST_ROWS: usize = 3;
 const DEFENDER: &str = "what Microsoft Defender has found";
 const NOT_A_SCANNER: &str = "This is no virus scanner. It only knows some of the signs, and something \
                              that has control can\nhide from it. It doesn't look into Downloads, \
-                             Desktop, Documents and other folders with your own things.";
+                             Desktop, Documents and other folders with your own\nthings, or at what \
+                             the settings of Claude Code and other agents start.";
 
 /// What is so, and where. The second part can be empty.
 fn parts(sign: &Sign, home: &Path) -> (String, String) {
@@ -69,6 +70,7 @@ fn parts(sign: &Sign, home: &Path) -> (String, String) {
             format!("{name} starts by itself, and nobody has signed it"),
             place(),
         ),
+        Kind::Script => (format!("{name} is a script that starts by itself"), place()),
         Kind::Account => {
             let rights = if sign.is_admin() {
                 ", as an administrator"
@@ -104,19 +106,26 @@ pub fn rows(signs: &[Sign], trusted: usize, home: &Path) -> Vec<Row> {
         format!("{what}   {place}").trim_end().to_string()
     };
     let mut lines: Vec<String> = signs.iter().map(line).collect();
+    let is_calm = !signs.iter().any(Sign::could_take_control);
     if lines.len() > MOST_ROWS {
+        // Scripts come last.
         let more = lines.len() - (MOST_ROWS - 1);
+        let what = match signs[MOST_ROWS - 1].could_take_control() {
+            true => "signs that something could take control",
+            false => "that start by themselves",
+        };
         lines.truncate(MOST_ROWS - 1);
-        lines.push(format!(
-            "and {more} more signs that something could take control"
-        ));
+        lines.push(format!("and {more} more {what}"));
     }
     if trusted > 0 {
         lines.push(format!("Not shown: {known}"));
     }
-    lines.push(format!(
-        "If you didn't expect this, disconnect from the internet. What to do then: {APP} check"
-    ));
+    lines.push(match is_calm {
+        true => "If you don't know it, look at what is in it".into(),
+        false => format!(
+            "If you didn't expect this, disconnect from the internet. What to do then: {APP} check"
+        ),
+    });
     let labels = ["Check"].into_iter().chain(std::iter::repeat(""));
     labels.zip(lines).collect()
 }
@@ -141,7 +150,7 @@ pub fn unclear(names: &[String]) -> Option<String> {
 }
 
 /// All of them, each with what is known about it.
-pub fn all(signs: &[Sign], home: &Path) -> Vec<String> {
+pub fn all<'a>(signs: impl IntoIterator<Item = &'a Sign>, home: &Path) -> Vec<String> {
     let lines = |sign: &Sign| {
         let (what, place) = parts(sign, home);
         let signer = sign.signer.as_ref().map(|name| {
@@ -153,12 +162,12 @@ pub fn all(signs: &[Sign], home: &Path) -> Vec<String> {
         let about = (!about.is_empty()).then(|| format!("    {}", about.join(", ")));
         [Some(what), about].into_iter().flatten()
     };
-    signs.iter().flat_map(lines).collect()
+    signs.into_iter().flat_map(lines).collect()
 }
 
 /// For the end of a removal. What it can't undo is the more important part.
 pub fn after_removal(signs: &[Sign], home: &Path) -> String {
-    if signs.is_empty() {
+    if !signs.iter().any(Sign::could_take_control) {
         return String::new();
     }
     let stays = |sign: &&Sign| {
@@ -208,7 +217,11 @@ pub fn not_seen(look: &Look, home: &Path) -> Vec<String> {
 
 /// A look at the whole computer. `known` is how many signs you trust.
 pub fn check(look: &Look, known: usize, home: &Path, full: bool) -> String {
-    let (mut text, signs) = (String::new(), &look.signs);
+    let mut text = String::new();
+    let (signs, scripts): (Vec<&Sign>, Vec<&Sign>) = look
+        .signs
+        .iter()
+        .partition(|sign| sign.could_take_control());
     if signs.is_empty() {
         text += "No signs found that something could take control of this computer";
         text += match look.is_whole() {
@@ -221,7 +234,7 @@ pub fn check(look: &Look, known: usize, home: &Path, full: bool) -> String {
             "{} {what} that something could take control of this computer:\n\n",
             signs.len()
         );
-        for line in all(signs, home) {
+        for line in all(signs.iter().copied(), home) {
             text += &format!("  {line}\n");
         }
         text += &format!(
@@ -232,6 +245,16 @@ pub fn check(look: &Look, known: usize, home: &Path, full: bool) -> String {
              everywhere.\n  \
              3. Clean up after that. If someone had control, only a new installation of the system is sure\n     \
              to end it.\n"
+        );
+    }
+    if !scripts.is_empty() {
+        text += "\nThis is often fine, and only good to know:\n\n";
+        for line in all(scripts, home) {
+            text += &format!("  {line}\n");
+        }
+        text += &format!(
+            "\nIf you don't know one, look at what is in it. If you do, it isn't shown again after:\n\
+             {APP} trust <name>\n"
         );
     }
     if known > 0 {
@@ -254,8 +277,13 @@ pub fn check(look: &Look, known: usize, home: &Path, full: bool) -> String {
         false => " accounts,",
     };
     let mut read = format!(
-        "{} that can start by themselves,{accounts} SSH keys, programs",
-        count(look.starts.len(), "thing")
+        "{} that can start by {},{accounts} SSH keys, programs",
+        count(look.starts.len(), "thing"),
+        if look.starts.len() == 1 {
+            "itself"
+        } else {
+            "themselves"
+        }
     );
     if look.knows_defender && cfg!(windows) {
         read += &format!(",\nand {DEFENDER} in the last 30 days");

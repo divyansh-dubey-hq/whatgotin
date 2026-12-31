@@ -3,7 +3,7 @@ use crate::advice;
 use crate::auto;
 use crate::block;
 use crate::changes::now_ms;
-use crate::control;
+use crate::control::{self, Sign};
 use crate::hook;
 use crate::open;
 use crate::owns;
@@ -429,9 +429,14 @@ fn check(full: bool, json: bool, places: &Places, store: &Store) -> ExitCode {
     eprintln!("{APP}: looking at your computer...");
     let found = control::check(places, &*this_computer(), &|sign| trusted.covers(sign));
     let shown = found.and_then(|(look, known)| {
+        let (signs, scripts): (Vec<&Sign>, Vec<&Sign>) = look
+            .signs
+            .iter()
+            .partition(|sign| sign.could_take_control());
         print(&match json {
             true => report::json(&serde_json::json!({
-                "signs": look.signs,
+                "signs": signs,
+                "scripts": scripts,
                 "trusted": known.len(),
                 "looked_at": look.starts.len(),
                 "unclear": look.unclear(),
@@ -440,7 +445,7 @@ fn check(full: bool, json: bool, places: &Places, store: &Store) -> ExitCode {
             false => advice::check(&look, known.len(), home, full),
         })?;
         // No news is only good news if we could look.
-        Ok(match look.signs.is_empty() {
+        Ok(match signs.is_empty() {
             true if look.is_whole() => 0,
             true => 2,
             false => 1,

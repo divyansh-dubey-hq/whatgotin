@@ -2,6 +2,7 @@
 //!
 //! The rule for every doubt is to keep: a leftover file is annoying, a lost one can't be forgiven.
 use super::lines::cut;
+use crate::agent_settings;
 use crate::belongs::is_shared;
 use crate::changes::{AddedTree, Changes, Edit, KeysInside, SettingsEdit, Snapshot};
 use crate::changes::{copies, hash, settings_edit};
@@ -94,6 +95,8 @@ pub enum KeepReason {
     OldVersionAt(PathBuf),
     /// We never change these files back.
     Ssh(Difference),
+    /// A command in the settings of Claude Code. We don't change those.
+    ClaudeRunsIt,
     /// The folder of the keys for administrators, which can't go as long as those are in it.
     HoldsAdminKeys,
     /// We don't start this uninstall command: its program isn't there, or with admin rights, it
@@ -143,6 +146,8 @@ pub enum Thing {
     Lines(PathBuf, Vec<Edit>),
     /// A file for SSH, and what is still in it from the install.
     Ssh(PathBuf, ssh::New),
+    /// The settings of Claude Code, and what they start since the install.
+    Commands(PathBuf, Vec<agent_settings::Command>),
     PathEntry(Scope, String),
     Item(SystemItem),
 }
@@ -385,6 +390,7 @@ pub fn plan(
 
     plan_system(receipt, now, others, &look, &mut plan);
     plan_ssh(&changes.ssh, &now.ssh, &mut plan);
+    plan_agent(&changes.agent, &now.agent, &mut plan);
     plan.steps.sort_by_key(order);
     plan
 }
@@ -689,6 +695,28 @@ fn plan_ssh(changes: &ssh::Changes, now: &ssh::Files, plan: &mut RemovalPlan) {
     for path in &changes.not_checked {
         let file = Thing::Ssh(path.clone(), ssh::New::default());
         plan.keep(file, KeepReason::Ssh(Difference::Unknown));
+    }
+}
+
+/// These settings are also only ever named. If all of the file goes, there is nothing to say.
+fn plan_agent(
+    changes: &agent_settings::Changes,
+    now: &agent_settings::Commands,
+    plan: &mut RemovalPlan,
+) {
+    let goes =
+        |step: &Step| matches!(step, Step::Trash { path, .. } if is_inside(&changes.file, path));
+    if changes.is_empty() || plan.steps.iter().any(goes) {
+        return;
+    }
+    let left = changes.left(now);
+    if !left.is_empty() {
+        let commands = Thing::Commands(changes.file.clone(), left);
+        plan.keep(commands, KeepReason::ClaudeRunsIt);
+    }
+    if changes.unclear {
+        let file = Thing::Path(changes.file.clone());
+        plan.keep(file, KeepReason::MayHaveChanged);
     }
 }
 

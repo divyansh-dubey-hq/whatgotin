@@ -128,6 +128,29 @@ fn an_extension_is_called_by_its_own_name() {
     }
 }
 
+/// From then on, it runs in every session, also if nothing else is new.
+#[test]
+fn a_command_that_an_install_leaves_in_these_settings_is_named() {
+    let pc = with_hooks();
+    before(&pc, "t1", INSTALL);
+    let settings = pc.read("home/.claude/settings.json");
+    let mut new: Value = serde_json::from_str(&settings).unwrap();
+    new["hooks"]["SessionStart"] = json!([{ "hooks": [
+        { "type": "command", "command": "node ~/.demo-tool/helper.js" }
+    ] }]);
+    pc.write("home/.claude/settings.json", &new.to_string());
+    let said = after(&pc, "t1", INSTALL).unwrap();
+    let told = said["systemMessage"].as_str().unwrap();
+    assert!(
+        told.contains("SessionStart: node ~/.demo-tool/helper.js"),
+        "{told}"
+    );
+    assert!(!told.contains("PreToolUse"), "{told}");
+    // An installer chose these words, so Claude doesn't get to see them.
+    let context = said["hookSpecificOutput"].to_string();
+    assert!(!context.contains("helper"), "{context}");
+}
+
 /// It must not look as if nothing had happened.
 #[test]
 fn says_so_if_nothing_can_be_put_down_to_the_install() {

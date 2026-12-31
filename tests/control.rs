@@ -20,7 +20,13 @@ fn item(kind: ItemKind, id: &str, value: &str) -> SystemItem {
 
 /// An installer that adds this program, which starts by itself from then on. `by` has signed it.
 fn installer(pc: &Pc, name: &str, by: Option<&str>) -> String {
-    let file = pc.path(&format!("home/.{name}/{name}.exe"));
+    // `backup.cmd` keeps its name.
+    let (folder, file) = match name.split_once('.') {
+        Some((folder, _)) => (folder, name.to_string()),
+        None => (name, format!("{name}.exe")),
+    };
+    let new = format!("home/.{folder}/{file}");
+    let file = pc.path(&new);
     let prepared = FakeSystem::new(pc.path("prepared.json"));
     let start = item(ItemKind::Startup, name, &format!("\"{}\"", file.display()));
     let items = [start].into();
@@ -33,7 +39,6 @@ fn installer(pc: &Pc, name: &str, by: Option<&str>) -> String {
     let copy = pc.copier("copy", &[("prepared.json", "system.json")]);
     let copy = fs::read_to_string(copy).unwrap();
     let copy = copy.lines().last().unwrap();
-    let new = format!("home/.{name}/{name}.exe");
     let install = pc.installer("install", &[&new], &[], 0, 0);
     let script = fs::read_to_string(&install).unwrap();
     let script = script.replace("exit", &format!("{copy}\nexit"));
@@ -65,6 +70,11 @@ fn a_receipt_names_what_could_take_control_until_you_trust_it() {
     assert!(check.out.contains("1 sign that"), "{}", check.out);
     assert!(check.out.contains("signed by AnyDesk"), "{}", check.out);
     assert!(check.out.contains("Disconnect"), "{}", check.out);
+    assert!(
+        check.out.contains("at what the settings of Claude Code"),
+        "{}",
+        check.out
+    );
 
     // It often has several files, and is in the list of the system too. One answer is enough for all.
     pc.write("home/.anydesk/AnyDesk_service.exe", "x");
@@ -300,6 +310,57 @@ fn a_damaged_list_hides_nothing() {
     let check = pc.tool(&["check"]);
     assert!(check.err.contains("damaged"), "{}", check.err);
     assert_eq!(check.code, 1);
+}
+
+/// Hardly any script has a signature, so that says little. People have many of their own.
+#[test]
+fn a_script_that_starts_by_itself_is_shown_without_alarm() {
+    let pc = Pc::new();
+    let install = installer(&pc, "backup.cmd", None);
+    let run = pc.tool(&["run", "--name", "backup", &install]);
+    assert!(
+        run.err
+            .contains("backup.cmd is a script that starts by itself"),
+        "{}",
+        run.err
+    );
+    let check = pc.tool(&["check"]);
+    assert!(
+        check
+            .out
+            .contains("backup.cmd is a script that starts by itself"),
+        "{}",
+        check.out
+    );
+    assert!(check.out.contains("No signs found"), "{}", check.out);
+    assert!(check.out.contains("trust <name>"), "{}", check.out);
+    assert_ne!(check.code, 1);
+    let full = pc.tool(&["show", "backup", "--full"]);
+    let remove = pc.tool(&["remove", "backup", "--yes"]);
+    assert!(remove.out.contains("Completely removed"), "{}", remove.out);
+    for said in [&run, &check, &full, &remove] {
+        let said = format!("{}{}", said.out, said.err).to_lowercase();
+        for alarm in [
+            "disconnect",
+            "take control of this computer:",
+            "taken control",
+            "nobody has",
+        ] {
+            assert!(!said.contains(alarm), "{alarm}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_script_can_be_trusted_too() {
+    let pc = Pc::new();
+    let install = installer(&pc, "backup.cmd", None);
+    pc.tool(&["run", "--name", "backup", &install]);
+    let trust = pc.answer(&["trust", "backup.cmd"], "y\n");
+    assert_eq!(trust.code, 0, "{}{}", trust.out, trust.err);
+    let check = pc.tool(&["check"]);
+    assert!(!check.out.contains("backup.cmd"), "{}", check.out);
+    assert!(check.out.contains("1 sign that you trust"), "{}", check.out);
 }
 
 /// An agent can send a "y", but it has no terminal.

@@ -68,6 +68,9 @@ impl Receipt {
             edit.lost = hide_bytes(&edit.lost);
         }
         changes.ssh = changes.ssh.hidden();
+        for command in &mut changes.agent.new {
+            command.line = hide(&command.line);
+        }
         for line in changes.ssh.files.iter_mut().flat_map(|f| &mut f.new_lines) {
             *line = hide(line);
         }

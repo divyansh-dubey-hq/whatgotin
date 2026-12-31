@@ -1,6 +1,8 @@
 //! Turns receipts into text for people.
 use crate::advice;
+use crate::agent_settings;
 use crate::changes::{AddedTree, Changes, Edit, SettingsEdit, split_lines};
+use crate::control::Sign;
 use crate::downloads::{self, Downloads};
 use crate::elsewhere::Elsewhere;
 use crate::places::{APP, is_inside};
@@ -64,22 +66,27 @@ pub fn summary(r: &Receipt, home: &Path) -> String {
     text += &table(&who);
     text += &problem;
     text += &format!("\n  Saved as \"{name}\".");
-    let only_shown = ["Unsure", "Elsewhere", ""];
+    let only_shown = ["Unsure", "Elsewhere", "Claude", ""];
     if !c.elsewhere.folders.is_empty()
         || others.iter().any(|(label, _)| !only_shown.contains(label))
     {
         let is_whole = c.changed.is_empty() && c.items_changed.is_empty() && c.ssh.is_empty();
+        let is_whole = is_whole && c.agent.is_empty();
         let is_whole = is_whole && c.elsewhere.others() == 0 && c.elsewhere.too_slow.is_empty();
         let all = is_whole && c.closed.is_empty() && taken_away(c).is_empty();
         let what = match all {
             // Nobody can take back what someone did with that.
-            true if !r.signs.is_empty() => "what it changed",
+            true if could_take_control(r) => "what it changed",
             true => "all of this",
             false => "the rest",
         };
         text += &format!(" To reverse {what}: {APP} remove {name}");
     }
     text + "\n"
+}
+
+fn could_take_control(r: &Receipt) -> bool {
+    r.signs.iter().any(Sign::could_take_control)
 }
 
 /// The signs that something could take control, and what changed in the files for SSH. For people who
@@ -275,6 +282,35 @@ pub fn cut_middle(line: &str, start: usize, end: usize) -> String {
     format!("{}...{}", part(start), part(end))
 }
 
+/// What Claude Code starts by itself since the install, and what a removal does about that. Only one line
+/// if `most` is 0.
+fn agent_lines(c: &agent_settings::Changes, home: &Path, most: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let file = tilde(&c.file, home);
+    if most == 0 && !c.new.is_empty() {
+        let more = count(c.new.len(), "new command");
+        lines.push(format!(
+            "runs {more} by itself, and a removal leaves that in {file}"
+        ));
+    } else if !c.new.is_empty() {
+        lines.push("Claude Code now runs this by itself:".into());
+        lines.extend(shorten(c.new.iter().map(agent_line).collect(), most));
+        lines.push(format!("A removal leaves that in {file}"));
+    }
+    if c.unclear && (most > 0 || c.new.is_empty()) {
+        lines.push(format!(
+            "{file} changed. Couldn't tell if Claude Code runs something new now"
+        ));
+    }
+    lines
+}
+
+fn agent_line(command: &agent_settings::Command) -> String {
+    let when = cut_middle(&clean_line(&command.when), 40, 0);
+    let line = clean_line(&hide(&command.line));
+    format!("{when}: {}", cut_middle(&line, 80, 40))
+}
+
 /// How much of a summary is left out, if it gets too long. Each one leaves out more.
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum Cut {
@@ -382,6 +418,10 @@ fn rows(r: &Receipt, home: &Path, cut: Cut) -> Vec<Row> {
     if cut < Cut::Runs {
         let lines = running(c, 3).into_iter().enumerate();
         rows.extend(lines.map(|(i, line)| (if i == 0 { "Can run" } else { "" }, line)));
+    }
+    let agent = agent_lines(&c.agent, home, if cut >= Cut::Runs { 0 } else { 3 });
+    for (i, line) in agent.into_iter().enumerate() {
+        rows.push((if i == 0 { "Claude" } else { "" }, line));
     }
     let elsewhere = match cut < Cut::Runs {
         true => elsewhere_lines(&c.elsewhere, home, cut),
@@ -600,7 +640,10 @@ pub fn full(r: &Receipt, home: &Path) -> String {
     };
     let path_entry = |(scope, entry): &(Scope, String)| for_whom(*scope, entry);
 
-    section("Could take control", advice::all(&r.signs, home));
+    let (signs, scripts): (Vec<&Sign>, Vec<&Sign>) =
+        r.signs.iter().partition(|sign| sign.could_take_control());
+    section("Could take control", advice::all(signs, home));
+    section("Starts by itself", advice::all(scripts, home));
     section(
         "Starts by itself, and we couldn't tell what it runs or who has signed that",
         r.unclear.iter().map(|name| clean_line(name)).collect(),
@@ -645,6 +688,7 @@ pub fn full(r: &Receipt, home: &Path) -> String {
     };
     section("System", items(&c.items_added));
     section("Can run without you starting it", running(c, usize::MAX));
+    section("Claude Code", agent_lines(&c.agent, home, usize::MAX));
     let removed = c.items_removed.iter();
     section(
         "Deleted from the system",
@@ -913,7 +957,10 @@ fn gone_since(plan: &RemovalPlan, home: &Path) -> String {
 
 fn thing_line(what: &Thing, home: &Path) -> String {
     match what {
-        Thing::Path(path) | Thing::Lines(path, _) | Thing::Ssh(path, _) => tilde(path, home),
+        Thing::Path(path)
+        | Thing::Lines(path, _)
+        | Thing::Ssh(path, _)
+        | Thing::Commands(path, _) => tilde(path, home),
         Thing::PathEntry(scope, entry) => format!("PATH entry: {}", for_whom(*scope, entry)),
         Thing::Item(item) => item_line(item),
     }
@@ -1097,6 +1144,9 @@ fn kept_lines(kept: &[Kept], home: &Path) -> Vec<String> {
                 "holds other keys, and there is no telling if the install made them".into()
             }
             KeepReason::MayHaveChanged => MAY_HAVE_CHANGED.into(),
+            KeepReason::ClaudeRunsIt => {
+                "Claude Code still runs this. To stop that, take it out of there yourself:".into()
+            }
             KeepReason::HoldsAdminKeys => "holds the keys that let administrators sign in".into(),
             KeepReason::Elsewhere { declined: false } => {
                 "isn't in one of the usual places, so there is a question of its own about it"
@@ -1120,6 +1170,10 @@ fn kept_lines(kept: &[Kept], home: &Path) -> Vec<String> {
         {
             lines.push("  New lines in it:".into());
             lines.extend(new_lines(new, "    ", Some(MOST_LINES)));
+        }
+        if let Thing::Commands(_, commands) = what {
+            let all = commands.iter().map(agent_line);
+            lines.extend(all.map(|line| format!("    {line}")));
         }
         if let (Thing::Lines(path, edits), KeepReason::EditedSince) = (what, reason) {
             let added = readable(path, &all_text(edits, |e| &e.added));
@@ -1197,7 +1251,7 @@ pub fn outcome(
     let trash = in_the_trash(&outcome.done, r);
     let lost = taken_away(&r.changes);
     let too_slow = &r.changes.elsewhere.too_slow;
-    let is_calm = r.complete && too_slow.is_empty() && r.signs.is_empty();
+    let is_calm = r.complete && too_slow.is_empty() && !could_take_control(r);
     if kept.is_empty() && lost.is_empty() && is_calm {
         text += &format!("Completely removed \"{name}\".\n{trash}");
     } else {
@@ -1764,11 +1818,21 @@ mod tests {
                 too_slow: vec![home()],
                 ..Elsewhere::default()
             },
+            agent: Default::default(),
             maybe_yours: None,
         };
         let mut r = receipt("big", changes);
         r.exit_code = Some(3);
         r.complete = false;
+        let mut with_commands = r.clone();
+        let command = agent_settings::Command {
+            when: "Stop".into(),
+            line: "node x.js".into(),
+        };
+        with_commands.changes.agent.new = vec![command; 9];
+        let s = summary(&with_commands, &home());
+        assert!(s.lines().count() <= 15, "{s}");
+        assert!(s.contains("runs 9 new commands by itself"), "{s}");
         let s = summary(&r, &home());
         assert!(s.lines().count() <= 15, "{s}");
         // The biggest one is the most useful to see.

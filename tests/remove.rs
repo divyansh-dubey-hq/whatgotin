@@ -301,6 +301,7 @@ fn what_an_uninstaller_leaves_behind_is_still_known() {
 
 /// The PATH entry shows whose folder it is, and only the first try takes it out.
 #[test]
+#[cfg(windows)]
 fn a_second_try_still_knows_what_the_first_one_knew() {
     let pc = Pc::new();
     let folder = "home/AppData/Local/tool-of-someone";
@@ -1152,4 +1153,75 @@ fn adding_to_an_old_receipt_checks_what_is_in_it() {
     assert_ok(&pc.answer(&["remove", "demo"], "y\n"));
     let left = FakeSystem::new(pc.path("system.json")).read().unwrap();
     assert_eq!(left, state(&meanwhile()));
+}
+
+const CLAUDE: &str = "home/.claude/settings.json";
+
+/// What the settings of Claude Code are after an install that also adds a hook of its own there.
+fn with_hook(command: &str) -> String {
+    let mine = "node ~/mine.js";
+    format!(
+        "{{\"model\": \"opus\", \"hooks\": {{\"SessionStart\": [\
+         {{\"hooks\": [{{\"type\": \"command\", \"command\": \"{mine}\"}}]}},\
+         {{\"hooks\": [{{\"type\": \"command\", \"command\": \"{command}\"}}]}}]}}}}"
+    )
+}
+
+/// Then it runs in every session from now on. Those settings are also yours, so they aren't changed.
+#[test]
+fn a_command_that_claude_code_runs_is_named_and_stays() {
+    let pc = Pc::new();
+    pc.write(
+        CLAUDE,
+        r#"{"model": "opus", "hooks": {"SessionStart": [{"hooks": [{"command": "node ~/mine.js"}]}]}}"#,
+    );
+    let new = with_hook("node ~/.demo/helper.js --token=abc123def");
+    pc.write("prepared.json", &new);
+    let install = pc.copier("install", &[("prepared.json", CLAUDE)]);
+    let run = pc.tool(&["run", "--name", "demo", &install]);
+    assert_ok(&run);
+    let named = "SessionStart: node ~/.demo/helper.js --token=";
+    let full = pc.tool(&["show", "demo", "--full"]).out;
+    for text in [&run.err, &full] {
+        assert!(
+            text.contains("Claude Code now runs this by itself"),
+            "{text}"
+        );
+        assert!(text.contains(named), "{text}");
+        assert!(text.contains("~/.claude/settings.json"), "{text}");
+        assert!(
+            !text.contains("mine.js") && !text.contains("abc123def"),
+            "{text}"
+        );
+    }
+    assert!(!run.err.contains("all of this"), "{}", run.err);
+
+    let remove = pc.tool(&["remove", "demo", "--yes"]);
+    assert_ok(&remove);
+    assert_eq!(pc.read(CLAUDE), new);
+    assert!(
+        remove.out.contains("Claude Code still runs this"),
+        "{}",
+        remove.out
+    );
+    assert!(remove.out.contains(named), "{}", remove.out);
+    assert!(!remove.out.contains("abc123def"), "{}", remove.out);
+    assert!(!remove.out.contains("Completely"), "{}", remove.out);
+}
+
+#[test]
+fn a_command_that_is_out_of_claude_codes_settings_again_is_not_mentioned() {
+    let pc = Pc::new();
+    pc.write(CLAUDE, "{}");
+    pc.write("prepared.json", &with_hook("node ~/.demo/helper.js"));
+    let install = pc.installer("files", &["home/.demo/helper.js"], &[], 0, 0);
+    let copies = pc.copier("install", &[("prepared.json", CLAUDE)]);
+    let both = fs::read_to_string(&copies).unwrap() + &fs::read_to_string(install).unwrap();
+    fs::write(&copies, both).unwrap();
+    assert_ok(&pc.tool(&["run", "--name", "demo", &copies]));
+    pc.write(CLAUDE, "{}");
+    let remove = pc.tool(&["remove", "demo", "--yes"]);
+    assert_ok(&remove);
+    assert!(!remove.out.contains("Claude Code"), "{}", remove.out);
+    assert!(!pc.path("home/.demo").exists());
 }

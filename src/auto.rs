@@ -68,7 +68,7 @@ fn handlers(settings: &Value) -> impl Iterator<Item = (&str, &Value)> {
     })
 }
 
-fn is_ours(handler: &Value) -> bool {
+pub fn is_ours(handler: &Value) -> bool {
     let name = handler["command"]
         .as_str()
         .and_then(|line| line.rsplit(['/', '\\']).next());

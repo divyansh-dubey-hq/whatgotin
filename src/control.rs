@@ -48,6 +48,9 @@ pub enum Kind {
     Account,
     /// Whoever has the other half of this key can sign in from somewhere else.
     Key,
+    /// Starts by itself, and is a script without a signature. Hardly any has one, so this is no sign that
+    /// something could take control. It is only good to know.
+    Script,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -476,7 +479,12 @@ fn about(
     } else if is_disguised(file, signature) {
         (Kind::Disguised, name.into_owned())
     } else if starts_as.is_some() && *signature == Signature::Nobody {
-        (Kind::Unsigned, name.into_owned())
+        let kind = if is_script(file) {
+            Kind::Script
+        } else {
+            Kind::Unsigned
+        };
+        (kind, name.into_owned())
     } else if starts_as.is_some() && *signature == Signature::Doubtful {
         (Kind::Doubtful, name.into_owned())
     } else {
@@ -558,7 +566,21 @@ fn from_defender(event: Protection) -> Option<Sign> {
     })
 }
 
+/// What people write themselves. Not those that are made so that nobody can read them, such as `.vbe`.
+fn is_script(file: &Path) -> bool {
+    const ENDINGS: &[&str] = &[
+        "ahk", "au3", "bat", "cjs", "cmd", "js", "lua", "mjs", "php", "pl", "ps1", "py", "pyw",
+        "rb", "sh", "ts", "vbs", "wsf",
+    ];
+    file.extension()
+        .is_some_and(|end| ENDINGS.iter().any(|one| end.eq_ignore_ascii_case(one)))
+}
+
 impl Sign {
+    pub fn could_take_control(&self) -> bool {
+        self.kind != Kind::Script
+    }
+
     pub fn is_admin(&self) -> bool {
         self.kind == Kind::Account && self.place == ADMINISTRATOR
     }
@@ -840,6 +862,25 @@ mod tests {
     fn kinds(signs: Vec<Sign>) -> Vec<(Kind, String)> {
         let signs = signs.into_iter();
         signs.map(|sign| (sign.kind, sign.name)).collect()
+    }
+
+    #[test]
+    fn a_script_without_a_signature_is_only_a_script() {
+        let pc = Pc::new();
+        pc.starts("Backup", "home/.x/backup.cmd", None);
+        pc.starts("Keys", "home/.x/keys.AHK", None);
+        assert_eq!(
+            pc.found(),
+            [
+                (Kind::Script, "backup.cmd".into()),
+                (Kind::Script, "keys.AHK".into())
+            ]
+        );
+        assert!(!pc.look().signs.iter().any(Sign::could_take_control));
+        // This one is made so that nobody can read it.
+        pc.starts("Odd", "home/.x/odd.vbe", None);
+        let found = pc.look().signs.into_iter().filter(Sign::could_take_control);
+        assert_eq!(kinds(found.collect()), [(Kind::Unsigned, "odd.vbe".into())]);
     }
 
     #[test]
@@ -1227,20 +1268,26 @@ mod tests {
     }
 
     #[test]
-    fn a_look_comes_back_from_the_disk_with_its_tasks() {
+    fn a_look_comes_back_from_the_disk_with_all_its_parts() {
         let pc = Pc::new();
+        pc.write("home/.claude/settings.json", r#"{"apiKeyHelper": "x"}"#);
         pc.system.set_tasks(&[(r"\Job", "x")]).unwrap();
         let shot = pc.take();
         let bytes = shot.to_bytes().unwrap();
-        assert_eq!(Snapshot::from_bytes(&bytes).unwrap().tasks, shot.tasks);
-        // The way older versions wrote it.
+        let back = Snapshot::from_bytes(&bytes).unwrap();
+        assert_eq!((&back.tasks, &back.agent), (&shot.tasks, &shot.agent));
+        assert_eq!(back.agent.unwrap().len(), 1);
+        // The way older versions wrote it, without the last part or the last two.
         let old = Snapshot {
             tasks: Default::default(),
+            agent: None,
             ..shot
         };
         let bytes = old.to_bytes().unwrap();
-        let bytes = &bytes[..bytes.len() - 1];
-        assert_eq!(Snapshot::from_bytes(bytes).unwrap().tasks, old.tasks);
-        assert_eq!(Snapshot::from_bytes(bytes).unwrap().system, old.system);
+        for missing in [1, 2] {
+            let back = Snapshot::from_bytes(&bytes[..bytes.len() - missing]).unwrap();
+            assert_eq!((&back.tasks, &back.agent), (&old.tasks, &old.agent));
+            assert_eq!(back.system, old.system);
+        }
     }
 }

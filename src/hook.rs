@@ -2,6 +2,7 @@
 //! accident: we never change a command, and when something fails we only say so. We only stop one if you
 //! have turned that on, and never say yes to one for you.
 use crate::block;
+use crate::control::Sign;
 use crate::installs::{Language, Reach, look_at};
 use crate::open::{self, Install, News, Told};
 use crate::places::{APP, Places};
@@ -198,9 +199,10 @@ fn about(kept: &Kept, event: &str, places: &Places, store: &Store) -> Option<Val
             let new = file.new_in_it();
             ssh::is_for_sign_in(&file.path) && (new.unread || new.others + new.keys.len() > 0)
         });
-        let warning = match receipt.signs.is_empty() && !has_key {
-            true => "",
-            false => {
+        let has_sign = receipt.signs.iter().any(Sign::could_take_control);
+        let warning = match has_sign || has_key {
+            false => "",
+            true => {
                 " The receipt has signs in it that something could take control of this computer. Tell \
                  the user about that right away, and install or start nothing else until they have \
                  looked at it."

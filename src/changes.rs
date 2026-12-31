@@ -1,4 +1,5 @@
 //! Compares two snapshots and separates the install's work from everything else.
+use crate::agent_settings;
 use crate::belongs::{
     Clues, belongs, browser_folders, class_name, could_be_a_program, folders_with_a_clue,
     is_shared, own_folders,
@@ -40,6 +41,9 @@ pub struct Snapshot {
     /// didn't write it down.
     #[serde(skip)]
     pub tasks: Commands,
+    /// What Claude Code starts by itself. The same goes for this.
+    #[serde(skip)]
+    pub agent: agent_settings::Commands,
 }
 
 /// The keys in a registry key, for each one that was looked into.
@@ -151,6 +155,9 @@ pub struct Changes {
     /// What isn't in a watched place.
     #[serde(skip_serializing_if = "Elsewhere::is_empty")]
     pub elsewhere: Elsewhere,
+    /// What Claude Code starts by itself since then. It is shown, and never taken out.
+    #[serde(skip_serializing_if = "agent_settings::Changes::is_empty")]
+    pub agent: agent_settings::Changes,
     /// What only the time ties to the install. Noted when a removal begins, because what goes first can be
     /// what shows that the rest is the install's own.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -178,19 +185,26 @@ pub fn take(places: &Places, system: &dyn System) -> anyhow::Result<Snapshot> {
 
 impl Snapshot {
     pub fn to_bytes(&self) -> anyhow::Result<Vec<u8>> {
-        Ok(postcard::to_extend(
-            &self.tasks,
-            postcard::to_stdvec(self)?,
-        )?)
+        let mut bytes = postcard::to_extend(&self.tasks, postcard::to_stdvec(self)?)?;
+        bytes = postcard::to_extend(&self.agent, bytes)?;
+        Ok(bytes)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Snapshot> {
         let (shot, rest): (Snapshot, _) = postcard::take_from_bytes(bytes)?;
-        let tasks = match rest.is_empty() {
-            true => Commands::new(),
+        let (tasks, rest) = match rest.is_empty() {
+            true => (Commands::new(), rest),
+            false => postcard::take_from_bytes(rest)?,
+        };
+        let agent = match rest.is_empty() {
+            true => None,
             false => postcard::from_bytes(rest)?,
         };
-        Ok(Snapshot { tasks, ..shot })
+        Ok(Snapshot {
+            tasks,
+            agent,
+            ..shot
+        })
     }
 }
 
@@ -230,6 +244,7 @@ pub fn take_within(reach: Reach, places: &Places, system: &dyn System) -> anyhow
         ssh: ssh::look(places, admin),
         keys_inside: KeysInside::new(),
         tasks,
+        agent: agent_settings::look(places, admin),
     })
 }
 
@@ -284,6 +299,8 @@ pub fn compare(before: &Snapshot, after: &Snapshot, own: &Own, places: &Places) 
     changes.elsewhere = Elsewhere::new(elsewhere, before, after, own, &clues, places);
     compare_system(before, after, own, places, &mut changes);
     changes.ssh = ssh::compare(&before.ssh, &after.ssh);
+    let files = [&before.files.entries, &after.files.entries];
+    changes.agent = agent_settings::compare(&before.agent, &after.agent, files, places);
     changes
 }
 
@@ -607,6 +624,7 @@ impl Changes {
             closed: _,
             ssh,
             elsewhere,
+            agent,
             // It says nothing new.
             maybe_yours: _,
         } = self;
@@ -622,6 +640,7 @@ impl Changes {
             && items_changed.is_empty()
             && ssh.is_empty()
             && elsewhere.folders.is_empty()
+            && agent.new.is_empty()
     }
 
     /// New folders that belong to the tool alone. A later run may count on those.
@@ -846,6 +865,7 @@ impl Changes {
         self.closed.sort();
         self.closed.dedup();
         self.ssh.merge(new.ssh, &after.ssh);
+        self.agent.merge(new.agent, &after.agent);
     }
 
     fn merge_system(
