@@ -1164,6 +1164,39 @@ mod tests {
         assert_eq!(asked, [pc.path("programs/bin/mine")]);
     }
 
+    /// The installer of uv also brings `uvx`, and nothing else shows that. People write scripts, and hardly
+    /// ever a program that was compiled.
+    #[test]
+    fn a_program_next_to_the_tool_that_begins_with_its_name_is_tied_to_it() {
+        let systems = [("\x7fELF", ""), ("MZ", ".exe")];
+        for ((start, end), is_admin) in systems
+            .into_iter()
+            .flat_map(|one| [(one, true), (one, false)])
+        {
+            let pc = Pc::new();
+            pc.system.set_admin(is_admin).unwrap();
+            pc.write("home/.local/bin/old", "old");
+            let file = |name: &str| format!("home/.local/bin/{name}{end}");
+            let receipt = pc.install("uv", || {
+                for name in ["uv", "uvx", "other"] {
+                    pc.write(&file(name), start);
+                }
+                pc.write("home/.local/bin/uv-backup.sh", "#!/bin/sh");
+            });
+            let (goes, mut asked) = sorted(&pc, &receipt);
+            for name in ["uv", "uvx"] {
+                assert!(goes.contains(&pc.path(&file(name))), "{name}: {goes:?}");
+            }
+            let mut wanted = [
+                pc.path(&file("other")),
+                pc.path("home/.local/bin/uv-backup.sh"),
+            ];
+            wanted.sort();
+            asked.sort();
+            assert_eq!(asked, wanted);
+        }
+    }
+
     /// A service that you made yourself starts a script that you made yourself.
     #[test]
     fn a_service_of_something_that_may_be_yours_stays_with_it() {

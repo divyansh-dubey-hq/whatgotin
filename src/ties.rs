@@ -5,6 +5,7 @@ use crate::belongs::{things, unit_files};
 use crate::changes::Own;
 use crate::elsewhere::{Clues, names_path};
 use crate::extensions;
+use crate::held;
 use crate::owns::whole_path;
 use crate::places::{Places, is_inside, path_key, same_path};
 use crate::receipt::Receipt;
@@ -12,13 +13,15 @@ use crate::run::{known_names, whole_names};
 use crate::system::{ItemKind, SystemItem};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Programs that only start another one are small. Longer files aren't read.
 const LONGEST_STARTER: u64 = 256 * 1024;
 
 /// New files and folders of this receipt that nothing but their place and the time ties to the install.
-/// With admin rights, no file is opened for this, because it could be anyone's.
+/// With admin rights, no file is read for this, because it could be anyone's. Only whether it is a
+/// compiled program is looked up, which takes the first four bytes.
 pub fn maybe_yours(receipt: &Receipt, is_admin: bool, places: &Places) -> Vec<PathBuf> {
     let changes = &receipt.changes;
     let home = &places.roots[0];
@@ -53,7 +56,8 @@ pub fn maybe_yours(receipt: &Receipt, is_admin: bool, places: &Places) -> Vec<Pa
     });
     others.retain(|path| {
         let is_in_its = its.iter().any(|folder| is_inside(path, folder));
-        !is_in_its && !starts_one_of(path, &its, is_admin, home)
+        let is_its = starts_one_of(path, &its, is_admin, home) || is_next_to(path, &its);
+        !is_in_its && !is_its
     });
     others
 }
@@ -75,6 +79,31 @@ fn starts_one_of(path: &Path, its: &[PathBuf], is_admin: bool, home: &Path) -> b
     let text = fs::read(path).unwrap_or_default();
     let text = path_key(String::from_utf8_lossy(&text).as_ref().as_ref());
     its.iter().any(|one| names_path(&text, &path_key(one)))
+}
+
+/// Whether this program is in the folder of one of these and begins with its name, as `uvx` does next to
+/// `uv`. Only for compiled ones, because a script with such a name can be your own.
+fn is_next_to(path: &Path, its: &[PathBuf]) -> bool {
+    let name = |file: &Path| {
+        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+        stem.to_lowercase()
+    };
+    let begins = |one: &PathBuf| {
+        let first = name(one);
+        one.parent() == path.parent() && first.len() > 1 && name(path).starts_with(&first)
+    };
+    its.iter().any(begins) && is_compiled(path)
+}
+
+fn is_compiled(path: &Path) -> bool {
+    const LINUX: &[u8] = b"\x7fELF";
+    const MAC: &[&[u8]] = &[b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"];
+    let is_link = fs::symlink_metadata(path).is_ok_and(|about| about.is_symlink());
+    let mut start = Vec::new();
+    let read = held::open_plain(path).and_then(|file| file.take(4).read_to_end(&mut start));
+    !is_link
+        && read.is_ok()
+        && (start.starts_with(b"MZ") || start == LINUX || MAC.contains(&&start[..]))
 }
 
 /// Whether a system item starts this file, or is read from it.
