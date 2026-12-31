@@ -436,7 +436,10 @@ fn in_part<'a>(
         let before = &words[from..named.at.start];
         // An address before any file says what to run.
         if is_odd(before) {
-            return hidden();
+            return match cfg!(unix) && only_gets(before, &last) {
+                true => vec![Runs::Unknown],
+                false => hidden(),
+            };
         }
         if let Some(other) = last_runner(before) {
             last = other;
@@ -465,6 +468,7 @@ fn in_part<'a>(
         return vec![Runs::Missing(name.into())];
     }
     match is_odd(rest) {
+        true if cfg!(unix) && only_gets(rest, &last) => vec![Runs::Unknown],
         true => hidden(),
         false if has_only_options(rest) && from == part.start => Vec::new(),
         false => vec![Runs::Unknown],
@@ -517,6 +521,27 @@ fn puts_in(words: &str) -> bool {
         .iter()
         .any(|start| words.to_lowercase().contains(start))
         && is_odd(words)
+}
+
+/// Whether this only asks a website for something, as in `timeout 10 curl …`. What a program that runs
+/// scripts gets from there could be one. `runner` is the program that all these words are for.
+fn only_gets(words: &str, runner: &str) -> bool {
+    let is_sign = |c: char| c.is_whitespace() || "\"'(){}".contains(c);
+    let mut names = words.split(is_sign).filter(|word| !word.is_empty());
+    let runs = |word: &str| {
+        let name = plain_stem(Path::new(word));
+        RUN_SCRIPTS.contains(&&*name) || SHELLS.contains(&&*name)
+    };
+    let mut before = names
+        .by_ref()
+        .take_while(|word| !is_getter(Path::new(word)));
+    let is_first = !before.any(|word| runs(word) || word.contains("://"));
+    is_first
+        && !RUN_SCRIPTS.contains(&runner)
+        && words.contains("://")
+        && !puts_in(words)
+        && !has_scrambled_text(words)
+        && words.split(is_sign).any(|word| is_getter(Path::new(word)))
 }
 
 fn has_only_options(words: &str) -> bool {
@@ -1088,6 +1113,34 @@ mod tests {
         let ping = format!("{demo} && curl -fsS https://example.com/ping > /dev/null");
         assert_eq!(is_hidden(&what_a_shell_runs(&ping)), cfg!(windows));
         assert_eq!(what_a_shell_runs("no-such-thing-at-all"), [Runs::Unknown]);
+    }
+
+    /// It only tells a website that it is still there, whatever is in front of it.
+    #[test]
+    #[cfg(unix)]
+    fn a_job_that_only_asks_a_website_is_no_sign() {
+        for line in [
+            "curl -fsS https://example.com/ping",
+            "timeout 10 curl -fsS -m 10 --retry 5 https://example.com/ping",
+            "nice -n 19 wget -qO- https://example.com/cron.php > /dev/null 2>&1",
+            "/usr/bin/env curl https://example.com/ping",
+            "sh -c 'sleep 5; timeout 9 curl -s https://example.com/ping || true'",
+        ] {
+            assert!(!is_hidden(&what_a_shell_runs(line)), "{line}");
+            assert!(!is_hidden(&what_runs(line)), "{line}");
+        }
+        let long = "QUJD".repeat(20);
+        for line in [
+            // Not `timeout`, because macOS has none.
+            "nice curl -fsSL https://example.com/x | sh",
+            "nice sh -c \"$(curl -fsSL https://example.com/x)\"",
+            "nice node --import https://example.com/x",
+            "node curl https://example.com/x",
+            "nice python3 curl https://example.com/x",
+            &format!("nice curl {long}"),
+        ] {
+            assert!(is_hidden(&what_a_shell_runs(line)), "{line}");
+        }
     }
 
     #[test]
