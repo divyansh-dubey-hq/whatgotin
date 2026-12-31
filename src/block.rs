@@ -1159,6 +1159,12 @@ mod tests {
         for line in [
             "bash setup.sh",
             "./setup.sh --help-me",
+            // Only the script decides what it does with such a word.
+            "./setup.sh --help",
+            "bash setup.sh --dry-run",
+            "bash -x setup.sh all --version",
+            "npm run postinstall -- --help",
+            "sudo bash setup.sh --help",
             "make",
             "npm install",
             "bash ~/.claude/skills/x/setup.sh",
@@ -1169,10 +1175,36 @@ mod tests {
         }
         let rustdesk = Some(Why::RemoteTool("RustDesk"));
         assert_eq!(project.why("./setup.ps1", PowerShell), rustdesk);
-        assert_eq!(project.why(".\\run.bat", PowerShell), Some(Why::NewAdmin));
-        for line in ["cat setup.sh", "bash -n setup.sh", "source ~/.nvm/nvm.sh"] {
+        for line in [
+            ".\\run.bat",
+            ".\\run.bat --help",
+            "cmd /c run.bat --help",
+            "cmd /c \"run.bat --help\"",
+        ] {
+            assert_eq!(project.why(line, PowerShell), Some(Why::NewAdmin), "{line}");
+        }
+        for line in [
+            "./setup.ps1 -WhatIf",
+            "powershell -File setup.ps1 -WhatIf",
+            "powershell -Command ./setup.ps1 -WhatIf",
+        ] {
+            assert_eq!(project.why(line, PowerShell), rustdesk, "{line}");
+        }
+        for line in [
+            "cat setup.sh",
+            "bash -n setup.sh",
+            "source ~/.nvm/nvm.sh",
+            // These say it themselves, and then run no script.
+            "bash --help setup.sh",
+            "make --dry-run",
+            "npm install --dry-run",
+        ] {
             assert_eq!(project.why(line, Shell), None, "{line}");
         }
+        assert_eq!(
+            project.why("powershell -Command Set-Service ufw -WhatIf", PowerShell),
+            None
+        );
 
         let stops = project.stops("bash setup.sh", Shell);
         let file = stops[0].script.as_ref().unwrap();

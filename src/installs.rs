@@ -680,13 +680,15 @@ fn only_asks(command: &Command) -> bool {
         && arguments
             .iter()
             .any(|word| word.starts_with('-') && !word.starts_with("--") && word.ends_with('c'));
-    let words = ["--help", "--dry-run", "--whatif"];
     // Before another word, it is the version that is wanted: `cargo install x --version 1.2`.
     let asks_version = arguments.last() == Some(&"--version");
-    let arguments = arguments.iter().map(|word| word.to_lowercase());
     // What comes after `sh -c "…"` is for that text, and not for the shell.
-    let mut asks = arguments.map(|word| words.contains(&&*word) || word == "-whatif");
-    !runs_a_text && (asks_version || asks.any(|asks| asks))
+    !runs_a_text && (asks_version || arguments.iter().any(|word| is_question(word)))
+}
+
+fn is_question(word: &str) -> bool {
+    let words = ["--help", "--dry-run", "--whatif", "-whatif"];
+    words.iter().any(|one| word.eq_ignore_ascii_case(one))
 }
 
 impl Search {
@@ -728,15 +730,43 @@ impl Search {
 }
 
 fn of_one(command: &Command, language: Language, depth: usize, search: &mut Search) -> Reach {
-    if ELSEWHERE.contains(&command.program().as_str()) || only_asks(command) {
+    let program = command.program();
+    if ELSEWHERE.contains(&program.as_str()) {
+        return Reach::Nothing;
+    }
+    if only_asks(command) {
+        // An installer only says something then. But a script can take such a word for anything, so what
+        // is in it still counts for a stop.
+        search.only_for_stops(|search| {
+            if SHELLS.contains(&program.as_str()) {
+                of_itself(command, language, depth, search);
+            }
+            of_scripts(&program, before_it_asks(command), depth, search);
+        });
         return Reach::Nothing;
     }
     let itself = of_itself(command, language, depth, search);
-    itself.max(of_its_scripts(command, depth, search))
+    itself.max(of_scripts(&program, command.real(), depth, search))
 }
 
-/// What is in the files that this command runs.
-fn of_its_scripts(command: &Command, depth: usize, search: &mut Search) -> Reach {
+/// The words before the one that only asks. If that is for a script, the script is one of them.
+fn before_it_asks(command: &Command) -> &[String] {
+    // `npm run x -- --help` gives it to the script, and `npm install --dry-run` runs none.
+    const FOR_THEMSELVES: &[&str] = &["bun", "gmake", "just", "make", "npm", "pnpm", "yarn"];
+    let words = command.real();
+    let is_for_itself = FOR_THEMSELVES.contains(&command.program().as_str());
+    let end = words.iter().position(|word| match is_for_itself {
+        true => word == "--",
+        false => is_question(word) || word == "--version",
+    });
+    match end {
+        Some(end) => &words[..end],
+        None => &[],
+    }
+}
+
+/// What is in the files that a command runs. `words` begin with the program itself.
+fn of_scripts(program: &str, words: &[String], depth: usize, search: &mut Search) -> Reach {
     let mut most = Reach::Nothing;
     let Some(around) = search.around.clone() else {
         return most;
@@ -744,7 +774,7 @@ fn of_its_scripts(command: &Command, depth: usize, search: &mut Search) -> Reach
     if depth >= DEEPEST || search.files_left == 0 {
         return most;
     }
-    let texts = scripts::run_by(&command.program(), command.real(), &around);
+    let texts = scripts::run_by(program, words, &around);
     if !texts.is_empty() {
         search.files_left -= 1;
     }
