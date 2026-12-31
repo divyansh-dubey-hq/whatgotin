@@ -151,6 +151,10 @@ pub struct Changes {
     /// What isn't in a watched place.
     #[serde(skip_serializing_if = "Elsewhere::is_empty")]
     pub elsewhere: Elsewhere,
+    /// What only the time ties to the install. Noted when a removal begins, because what goes first can be
+    /// what shows that the rest is the install's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maybe_yours: Option<Vec<PathBuf>>,
 }
 
 /// What helps tell the tool's files apart from those of other programs.
@@ -603,6 +607,8 @@ impl Changes {
             closed: _,
             ssh,
             elsewhere,
+            // It says nothing new.
+            maybe_yours: _,
         } = self;
         added.is_empty()
             && settings.is_empty()
@@ -669,6 +675,8 @@ impl Changes {
         before: &Snapshot,
         after: &Snapshot,
     ) {
+        // Now it has to be found out again.
+        self.maybe_yours = None;
         let elsewhere = &mut new.elsewhere;
         for (deleted, all) in [
             (&mut new.deleted, &mut self.deleted),

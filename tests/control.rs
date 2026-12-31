@@ -330,7 +330,8 @@ fn an_installer_cannot_trust_itself() {
     assert!(quiet.contains("Not shown 1 sign that you trust"), "{quiet}");
 
     // The same install once more, and nobody trusts it now.
-    let remove = pc.tool(&["remove", "first", "--yes"]);
+    // Nothing ties a `.tool` to something called `first`, so that is a question of its own.
+    let remove = pc.answer(&["remove", "first"], "y\ny\n");
     assert_eq!(remove.code, 0, "{}{}", remove.out, remove.err);
     fs::remove_file(pc.path("data/trusted.json")).unwrap();
     system(&pc).write(&SystemState::default()).unwrap();

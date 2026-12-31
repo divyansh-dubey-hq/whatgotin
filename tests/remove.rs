@@ -85,6 +85,68 @@ fn users_file_survives() {
     assert!(!pc.path("home/.demo/app").exists() && !pc.path("home/.demo/bin").exists());
 }
 
+/// Made while something installed. Only their place could tie them to it.
+const YOURS: [&str; 5] = [
+    "home/.local/bin/my-script",
+    "home/.config/my-work/notes.txt",
+    "home/.claude/skills/my-skill/SKILL.md",
+    "home/.claude/agents/my-agent.md",
+    "home/.my-things/x",
+];
+
+fn install_while_you_work(pc: &Pc) {
+    for old in [
+        "home/.local/bin/old",
+        "home/.claude/skills/old/SKILL.md",
+        "home/.claude/agents/old.md",
+    ] {
+        pc.write(old, "mine");
+    }
+    let mut files = vec!["home/.demo/app"];
+    files.extend(YOURS);
+    let install = pc.installer("install", &files, &[], 0, 0);
+    let run = pc.tool(&["run", "--name", "demo", &install]);
+    assert_eq!(run.code, 0, "{}", run.err);
+}
+
+#[test]
+fn yes_never_takes_what_may_be_yours() {
+    let pc = Pc::new();
+    install_while_you_work(&pc);
+    let remove = pc.tool(&["remove", "demo", "--yes"]);
+    assert!(!pc.path("home/.demo").exists());
+    for file in YOURS {
+        assert!(pc.path(file).exists(), "{file}\n{}", remove.out);
+    }
+    for named in [
+        "~/.local/bin/my-script",
+        "~/.config/my-work",
+        "may be yours",
+    ] {
+        assert!(remove.out.contains(named), "{named}\n{}", remove.out);
+    }
+    // The question about them is still open.
+    assert_eq!(remove.code, 1);
+    assert!(remove.out.contains("remove demo"), "{}", remove.out);
+    assert!(pc.tool(&["list"]).out.contains("demo"));
+}
+
+#[test]
+fn what_may_be_yours_gets_its_own_question() {
+    for (typed, survives) in [("y\nn\n", true), ("y\n", true), ("y\ny\n", false)] {
+        let pc = Pc::new();
+        install_while_you_work(&pc);
+        let remove = pc.answer(&["remove", "demo"], typed);
+        assert_ok(&remove);
+        assert!(remove.err.contains("5 items"), "{}", remove.err);
+        assert!(!pc.path("home/.demo").exists());
+        for file in YOURS {
+            assert_eq!(pc.path(file).exists(), survives, "{typed:?} {file}");
+        }
+        assert!(pc.tool(&["list"]).out.contains("No receipts yet"));
+    }
+}
+
 #[test]
 fn later_files_get_their_own_question() {
     for (typed, survives) in [
@@ -209,6 +271,50 @@ fn works_from_inside_the_folder_being_removed() {
     );
     assert_ok(&remove);
     assert!(!pc.path("home/.demo").exists());
+}
+
+/// Installs these files and system settings under a name that says nothing about them.
+fn install_as_first(pc: &Pc, state: &SystemState, files: &[&str]) {
+    let prepared = FakeSystem::new(pc.path("prepared.json"));
+    prepared.write(state).unwrap();
+    prepared.set_admin(false).unwrap();
+    pc.write("home/AppData/Local/old/x", "mine");
+    let makes_files = fs::read_to_string(pc.installer("files", files, &[], 0, 0)).unwrap();
+    let install = pc.copier("install", &[("prepared.json", "system.json")]);
+    let sets = fs::read_to_string(&install).unwrap();
+    fs::write(&install, sets + &makes_files).unwrap();
+    assert_ok(&pc.tool(&["run", "--name", "first", &install]));
+}
+
+/// Its entry in the list of programs says what it is called, and goes first.
+#[test]
+fn what_an_uninstaller_leaves_behind_is_still_known() {
+    let pc = Pc::new();
+    let state = SystemState {
+        items: [program(r"C:\Demo\un.exe /S")].into(),
+        ..SystemState::default()
+    };
+    install_as_first(&pc, &state, &["home/AppData/Local/Demo App/cache"]);
+    assert_ok(&pc.tool(&["remove", "first", "--yes"]));
+    assert!(!pc.path("home/AppData/Local/Demo App").exists());
+}
+
+/// The PATH entry shows whose folder it is, and only the first try takes it out.
+#[test]
+fn a_second_try_still_knows_what_the_first_one_knew() {
+    let pc = Pc::new();
+    let folder = "home/AppData/Local/tool-of-someone";
+    let state = SystemState {
+        path: vec![(Scope::User, pc.path(folder).display().to_string())],
+        ..SystemState::default()
+    };
+    let file = format!("{folder}/tool.exe");
+    install_as_first(&pc, &state, &[&file]);
+    let in_use = lock(&pc, &file);
+    assert_eq!(pc.tool(&["remove", "first", "--yes"]).code, 1);
+    drop(in_use);
+    assert_ok(&pc.tool(&["remove", "first", "--yes"]));
+    assert!(!pc.path(folder).exists());
 }
 
 /// Installs files and system settings together.

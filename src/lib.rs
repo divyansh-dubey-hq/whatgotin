@@ -31,6 +31,7 @@ pub mod setup;
 pub mod snapshot;
 pub mod ssh;
 pub mod system;
+pub mod ties;
 pub mod trust;
 mod typed;
 

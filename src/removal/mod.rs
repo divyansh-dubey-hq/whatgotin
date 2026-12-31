@@ -16,6 +16,7 @@ use crate::report::{self, Farewell, print};
 use crate::run::known_names;
 use crate::snapshot::Kind;
 use crate::system::{AS_ADMIN, ItemKind, System, SystemItem, sudo};
+use crate::ties::maybe_yours;
 use crate::trust;
 use anyhow::{Context, bail};
 use apply::apply;
@@ -62,6 +63,10 @@ pub fn remove(
     let mut receipt = store.load(name)?;
     let names = known_names(&receipt);
     receipt.changes.check_items(names, &places);
+    if receipt.changes.maybe_yours.is_none() {
+        let maybe_yours = maybe_yours(&receipt, system.is_admin(), &places);
+        receipt.changes.maybe_yours = Some(maybe_yours);
+    }
     let changes = &receipt.changes;
     let folders = changes.elsewhere.folders.iter().map(|tree| &tree.root);
     let closed = changes.closed.iter();
@@ -123,19 +128,25 @@ pub fn remove(
         eprintln!("Nothing was changed.");
         return Ok(false);
     }
-    let mut declined = Vec::new();
+    let (mut approved, mut declined) = (Vec::new(), Vec::new());
     if !yes {
         let may_go = |path: &Path| is_admin || !places.needs_admin(path);
         let answers = ask_about_elsewhere(&first, &receipt, home, may_go, name)?;
         (places.drives.agreed, declined) = answers;
+        let more = (!places.drives.agreed.is_empty())
+            .then(|| decide(&receipt, &now, &places, &[], system));
+        let shown = more.as_ref().unwrap_or(&first);
+        let (yours, is_agreed) = ask_about(shown, Doubt::MaybeYours)?;
+        match is_agreed {
+            true => approved.extend(yours),
+            false => declined.extend(yours),
+        }
+        if let (later, true) = ask_about(shown, Doubt::Later)? {
+            approved.extend(later);
+        }
     }
-    let approved = match places.drives.agreed.is_empty() {
-        _ if yes => Vec::new(),
-        true => ask_about_later_files(&first)?,
-        false => ask_about_later_files(&decide(&receipt, &now, &places, &[], system))?,
-    };
     let mut agreed = decide(&receipt, &now, &places, &approved, system);
-    agreed.note_declined(&declined);
+    agreed.note_declined(&declined, &places);
     if agreed.steps.is_empty() {
         return nothing_to_do(&receipt, &agreed, yes, home, store);
     }
@@ -150,7 +161,7 @@ pub fn remove(
     // Look again: the uninstaller did some of the work, and time has passed.
     let now = look(&receipt, &places, system)?;
     let mut last = decide(&receipt, &now, &places, &approved, system);
-    last.note_declined(&declined);
+    last.note_declined(&declined, &places);
     if !last
         .steps
         .iter()
@@ -390,30 +401,42 @@ fn ask_about_elsewhere(
     Ok((agreed, declined))
 }
 
-fn ask_about_later_files(plan: &RemovalPlan) -> anyhow::Result<Vec<PathBuf>> {
+#[derive(Clone, Copy, PartialEq)]
+enum Doubt {
+    MaybeYours,
+    Later,
+}
+
+/// One question for all that may be yours for the same reason. Returns what it was about, and whether
+/// that may go.
+fn ask_about(plan: &RemovalPlan, doubt: Doubt) -> anyhow::Result<(Vec<PathBuf>, bool)> {
     let mut paths = Vec::new();
     let mut bytes = 0;
     for kept in &plan.kept {
-        if let (Thing::Path(path), KeepReason::AppearedLater | KeepReason::EditedSince) =
-            (&kept.what, &kept.reason)
+        let why = match kept.reason {
+            KeepReason::AppearedLater | KeepReason::EditedSince => Doubt::Later,
+            KeepReason::MaybeYours { .. } => Doubt::MaybeYours,
+            _ => continue,
+        };
+        if let Thing::Path(path) = &kept.what
+            && why == doubt
         {
             paths.push(path.clone());
             bytes += kept.bytes;
         }
     }
     if paths.is_empty() {
-        return Ok(paths);
+        return Ok((paths, false));
     }
     let these = report::count(paths.len(), "item");
     let size = report::size(bytes);
-    eprintln!(
-        "{these} ({size}) appeared or changed after the install, and may hold your own data."
-    );
-    Ok(if ask("Remove those too?")? {
-        paths
-    } else {
-        Vec::new()
-    })
+    let what = match doubt {
+        Doubt::MaybeYours => "came at the same time as the install, but may be yours",
+        Doubt::Later => "appeared or changed after the install, and may hold your own data",
+    };
+    eprintln!("{these} ({size}) {what}.");
+    let is_agreed = ask("Remove those too?")?;
+    Ok((paths, is_agreed))
 }
 
 fn check_admin(

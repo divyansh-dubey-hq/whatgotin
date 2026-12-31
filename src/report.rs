@@ -1102,7 +1102,11 @@ fn kept_lines(kept: &[Kept], home: &Path) -> Vec<String> {
                 "isn't in one of the usual places, so there is a question of its own about it"
                     .into()
             }
-            KeepReason::Elsewhere { declined: true } => "you wanted to keep it".into(),
+            KeepReason::MaybeYours { declined: false } => {
+                "came at the same time as the install, but may be yours".into()
+            }
+            KeepReason::Elsewhere { declined: true }
+            | KeepReason::MaybeYours { declined: true } => "you wanted to keep it".into(),
         };
         lines.push(match what {
             Thing::Ssh(path, new) if new.unread => format!("{name}  {why}, and {}", unread(path)),
@@ -1760,6 +1764,7 @@ mod tests {
                 too_slow: vec![home()],
                 ..Elsewhere::default()
             },
+            maybe_yours: None,
         };
         let mut r = receipt("big", changes);
         r.exit_code = Some(3);

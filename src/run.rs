@@ -1,4 +1,5 @@
 //! Records an install: look at the computer, run the installer, look again.
+use crate::belongs::{last_part, whole_name};
 use crate::changes::{Changes, Own, Snapshot, compare, now_ms, take, take_within};
 use crate::changes::{look_at_new_tasks, look_into_keys, look_into_new_keys};
 use crate::control;
@@ -763,9 +764,57 @@ pub fn known_names(receipt: &Receipt) -> Vec<String> {
     names
 }
 
+/// The same names, but nothing that is only a part of one: `claude-code` isn't `claude`.
+pub fn whole_names(receipt: &Receipt) -> Vec<String> {
+    let mut names = vec![receipt.name.clone()];
+    for word in receipt.commands.iter().flat_map(|line| words_in(line)) {
+        let part = useful_part(&word);
+        let mut pieces = part.split('/');
+        if word.contains("://")
+            && let [only] = &telling(pieces.next().unwrap_or_default())[..]
+        {
+            names.push(only.clone());
+        }
+        names.extend(pieces.filter_map(whole_name));
+    }
+    for item in &receipt.changes.items_added {
+        let says = match item.kind {
+            ItemKind::InstalledProgram => vec![item.program_name(), last_part(&item.id)],
+            ItemKind::Package => item.id.split(':').skip(1).collect(),
+            _ => continue,
+        };
+        names.extend(says.into_iter().filter_map(whole_name));
+    }
+    names
+}
+
 /// Words in a command, as it is in the receipt, that identify the tool, such as `nvm`.
 pub fn names_in(command: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
+    for word in words_in(command) {
+        for name in telling(&useful_part(&word)) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// The parts of a word that can tell one tool from another.
+fn telling(word: &str) -> Vec<String> {
+    let parts = word.split(|c: char| !c.is_alphanumeric());
+    let parts = parts.map(str::to_lowercase).filter(|name| {
+        let version = name.trim_start_matches('v');
+        let is_version = version.starts_with(|c: char| c.is_ascii_digit());
+        name.chars().count() > 1 && !is_version && !COMMON.contains(&name.as_str())
+    });
+    parts.collect()
+}
+
+/// All words but the program that installs, and its options.
+fn words_in(command: &str) -> Vec<String> {
+    let mut all = Vec::new();
     for part in command.replace(HIDDEN, "").split(['|', ';', '&']) {
         let words = part.split_whitespace();
         let words: Vec<&str> = words
@@ -777,23 +826,10 @@ pub fn names_in(command: &str) -> Vec<String> {
             .next_if(|w| RUNNERS.contains(w) || *w == "apt-get")
             .is_some()
         {}
-        for word in words.filter(|w| !w.starts_with('-') && !w.contains('=')) {
-            for name in useful_part(word).split(|c: char| !c.is_alphanumeric()) {
-                let name = name.to_lowercase();
-                let version = name
-                    .trim_start_matches('v')
-                    .starts_with(|c: char| c.is_ascii_digit());
-                if name.chars().count() > 1
-                    && !version
-                    && !COMMON.contains(&name.as_str())
-                    && !names.contains(&name)
-                {
-                    names.push(name);
-                }
-            }
-        }
+        let words = words.filter(|w| !w.starts_with('-') && !w.contains('='));
+        all.extend(words.map(str::to_string));
     }
-    names
+    all
 }
 
 /// The end of a file path, or a web address without its ending: `C:\me\foo.exe` gives `foo.exe`,
