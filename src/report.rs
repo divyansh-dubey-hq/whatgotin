@@ -1127,7 +1127,8 @@ fn kept_lines(kept: &[Kept], home: &Path) -> Vec<String> {
                 }
                 true => {
                     "its uninstaller isn't started with admin rights, because any program could \
-                     have put it there. If you trust it, run it yourself before the rest goes:"
+                     have changed it. Run this again without admin rights. Or run it yourself \
+                     before the rest goes, if you trust it:"
                 }
             }
             .into(),

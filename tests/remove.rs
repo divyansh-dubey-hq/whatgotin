@@ -1085,11 +1085,13 @@ fn an_old_receipt_does_not_take_what_other_programs_added() {
     let pc = Pc::new();
     // Only the uninstall entry ties this key to the install, and that is gone first.
     let key = thing(ItemKind::RegistryKey, r"HKCU\Software\Easel", "");
+    // For everyone who uses the computer, so it may run with admin rights.
+    let uninstaller = pc.path("programs/easel/un.exe");
     let easel = SystemItem {
-        value: "Easel Demo\nC:\\Easel\\un.exe".into(),
+        value: format!("Easel Demo\n\"{}\"", uninstaller.display()),
         ..program("")
     };
-    let id = easel.id.replace("Demo", "Easel");
+    let id = easel.id.replace("Demo", "Easel").replace("HKCU", "HKLM");
     let easel = SystemItem { id, ..easel };
     let mut state = SystemState {
         items: meanwhile().into_iter().chain([easel, key]).collect(),

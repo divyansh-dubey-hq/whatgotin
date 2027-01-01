@@ -24,5 +24,3 @@ These are known, and described under [Limits](README.md#limits):
 - An installer that wants to hide something from `whatgotin` can.
 - Without admin rights, a program of yours can put another file of yours into a receipt. You see it in
   the list, and it goes to the trash.
-- With admin rights, an uninstaller in a folder that others can write to still runs, once you have said
-  yes to its path.
