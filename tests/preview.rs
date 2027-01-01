@@ -249,13 +249,28 @@ fn a_link_where_a_new_file_goes_is_not_followed() {
 
 /// An install that adds a file and a program with this uninstall command.
 fn install_program(pc: &Pc, command: &str, admin: bool) {
+    let id = if admin { OF_ALL } else { OF_MINE };
+    install_program_as(pc, id, command, admin);
+}
+
+/// The list of programs of everyone who uses the computer.
+const OF_ALL: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Demo";
+const OF_MINE: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Demo";
+
+fn install_program_as(pc: &Pc, id: &str, command: &str, admin: bool) {
     let program = SystemItem {
         kind: ItemKind::InstalledProgram,
-        id: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Demo".into(),
+        id: id.into(),
         value: format!("Demo\n{command}"),
     };
+    // Every Windows has some of these. Without any, it couldn't look at them.
+    let other = SystemItem {
+        kind: ItemKind::InstalledProgram,
+        id: "store:Other_cv1g1gvanyjgm".into(),
+        value: "Other\nx".into(),
+    };
     let state = SystemState {
-        items: [program].into(),
+        items: [program, other.clone()].into(),
         // The PATH also has folders that any program can write to.
         path: vec![(Scope::User, pc.path("tools").to_str().unwrap().into())],
         ..SystemState::default()
@@ -263,7 +278,7 @@ fn install_program(pc: &Pc, command: &str, admin: bool) {
     let system = FakeSystem::new(pc.path("system.json"));
     system
         .write(&SystemState {
-            items: Default::default(),
+            items: [other].into(),
             ..state.clone()
         })
         .unwrap();
@@ -329,6 +344,55 @@ fn an_uninstaller_that_was_only_found_on_the_path_may_be_anyones() {
     assert!(remove.out.contains("only partly removed"), "{}", remove.out);
     assert!(!pc.path("started").exists() && !pc.path("home/.demo/app").exists());
     assert!(pc.tool(&["list"]).out.contains("demo"));
+}
+
+/// Any program can change your own list of programs, and most folders. So with admin rights it could choose
+/// what runs, also through a program of Windows.
+#[test]
+fn with_admin_rights_only_an_uninstaller_of_an_administrator_is_started() {
+    let files = [
+        "programs/un.exe",
+        "programs/un.cmd",
+        "tools/un.exe",
+        "tools/un.cmd",
+        "windows/cmd.exe",
+    ];
+    let all = [
+        (OF_ALL, "<programs/un.exe> /S", true),
+        (OF_ALL, "<tools/un.exe> /S", false),
+        (OF_MINE, "<programs/un.exe> /S", false),
+        (OF_MINE, "<windows/cmd.exe> /c x", false),
+        // Only Windows has these lists, and only there this is how `cmd` gets its script.
+        #[cfg(windows)]
+        (OF_ALL, "<windows/cmd.exe> /c <programs/un.cmd>", true),
+        #[cfg(windows)]
+        (OF_ALL, "<windows/cmd.exe> /c <tools/un.cmd>", false),
+        // The command for an app from the Microsoft Store is our own.
+        (
+            "store:Demo_cv1g1gvanyjgm",
+            "<tools/un.exe> -Command x",
+            true,
+        ),
+    ];
+    for (id, command, is_started) in all {
+        for admin in [true, false] {
+            let pc = Pc::new();
+            let mut whole = command.to_string();
+            for file in files {
+                pc.write(file, "");
+                let quoted = format!("\"{}\"", pc.path(file).display());
+                whole = whole.replace(&format!("<{file}>"), &quoted);
+            }
+            install_program_as(&pc, id, &whole, admin);
+            let remove = pc.answer(&["remove", "demo"], "y\n");
+            let case = format!("{id} {command} admin: {admin}\n{}", remove.out);
+            let is_started = is_started || !admin;
+            assert_eq!(pc.path("started").exists(), is_started, "{case}");
+            assert_eq!(remove.code == 0, is_started, "{case}");
+            let says_why = remove.out.contains("again without admin rights");
+            assert_eq!(says_why, !is_started, "{case}");
+        }
+    }
 }
 
 #[test]

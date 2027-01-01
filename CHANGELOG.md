@@ -2,7 +2,7 @@
 
 <!-- The release only starts with a date here, as in: ## 0.1.0 (2026-12-31) -->
 
-## Next
+## 0.3.0 (2027-01-01)
 
 - **Could it take control?** A receipt starts with signs that something in the install could take control of your
   computer: a program for remote control, something unsigned or scrambled that starts by itself, a new account or SSH
@@ -16,6 +16,12 @@
 - `trust` doesn't show a sign again that you know. It asks first, and only in a terminal.
 - A receipt says who ran the install, in which folder, and from which script.
 - After a removal, it says what that can't undo if there were such signs.
+- A receipt names the commands that an install adds to your settings of Claude Code, because Claude Code runs them by
+  itself from then on. `remove` leaves them there, and tells you to take them out yourself.
+- **Fixed:** `remove --yes` could take new files of your own that appeared during an install, such as a script in
+  `~/.local/bin`. Now it keeps what nothing ties to the install. Without `--yes`, it asks about those on their own.
+- **Fixed:** with admin rights, `remove` could start an uninstaller that any program could have changed. Now it only
+  starts those of an administrator, and tells you to run it again without admin rights for the others.
 - An install that is handed on, as in `Start-Process powershell -ArgumentList "..."`, gets a receipt too. So does one in
   a script in the `Temp` folder of Windows, and one with a version, such as `cargo install ripgrep --version 13.0.0`.
 

@@ -6,13 +6,14 @@ use crate::agent_settings;
 use crate::belongs::is_shared;
 use crate::changes::{AddedTree, Changes, Edit, KeysInside, SettingsEdit, Snapshot};
 use crate::changes::{copies, hash, settings_edit};
+use crate::commands::{Runs, what_runs};
 use crate::downloads::{self, Downloads};
 use crate::places::{Guard, Places, Refusal, is_inside, path_key, same_path};
 use crate::receipt::{Receipt, Store};
 use crate::snapshot::{Entry, Kind};
 use crate::ssh::{self, Difference};
-use crate::system::{ItemKind, Scope, System, SystemItem, is_in_key};
-use crate::system::{has_whole_path, join_command, split_command};
+use crate::system::{ItemKind, STORE, Scope, System, SystemItem, is_in_key};
+use crate::system::{join_command, split_command};
 use crate::system::{may_remove_item, may_remove_key, may_remove_path_entry};
 use crate::ties::{is_about, maybe_yours};
 use rayon::prelude::*;
@@ -231,7 +232,8 @@ impl RemovalPlan {
         }
     }
 
-    /// Finds the file that each uninstall command starts, so that the list shows what really runs.
+    /// Finds the file that each uninstall command starts, so that the list shows what really runs. With
+    /// admin rights, only those of an administrator do.
     pub fn find_uninstallers(&mut self, system: &dyn System, is_admin: bool) {
         for step in std::mem::take(&mut self.steps) {
             let Step::OfficialUninstaller {
@@ -246,23 +248,20 @@ impl RemovalPlan {
             let (name, rest) = split_command(&command);
             let file = system.find_uninstaller(&name);
             let whole = file.as_ref().and_then(|file| join_command(file, &rest));
-            let may_run = |file: &PathBuf| {
-                !is_admin || has_whole_path(&name) || system.is_from_an_admin(file)
+            let item = SystemItem {
+                kind: ItemKind::InstalledProgram,
+                id,
+                value: format!("{program}\n{command}"),
             };
             match whole {
-                Some(command) if file.is_some_and(|file| may_run(&file)) => {
+                Some(command) if !is_admin || is_of_an_admin(&item, &command, system) => {
                     self.steps.push(Step::OfficialUninstaller {
-                        id,
+                        id: item.id,
                         program,
                         command,
                     });
                 }
                 whole => {
-                    let item = SystemItem {
-                        kind: ItemKind::InstalledProgram,
-                        id,
-                        value: format!("{program}\n{command}"),
-                    };
                     let is_there = whole.is_some();
                     let command = whole.unwrap_or(command);
                     let reason = KeepReason::Uninstaller { command, is_there };
@@ -295,6 +294,20 @@ impl RemovalPlan {
             bytes: 0,
         });
     }
+}
+
+/// Whether only an administrator could have chosen what this uninstaller does. Any program can change your
+/// own list of programs, and a program of Windows such as `cmd` runs whatever it is given. The command for
+/// an app from the Microsoft Store is our own.
+fn is_of_an_admin(item: &SystemItem, command: &str, system: &dyn System) -> bool {
+    let (program, _) = split_command(command);
+    let is_fine = |file: &Path| system.is_from_an_admin(file);
+    let hands_on_others = || {
+        let mut runs = what_runs(command).into_iter();
+        runs.any(|runs| matches!(runs, Runs::File(file) if !is_fine(&file)))
+    };
+    item.id.starts_with(STORE)
+        || item.needs_admin() && is_fine(program.as_ref()) && !hands_on_others()
 }
 
 /// `approved` are kept files and folders that the user has agreed to remove after all.

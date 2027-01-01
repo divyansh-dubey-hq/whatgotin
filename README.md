@@ -470,9 +470,9 @@ It also never removes:
   the Recycle Bin is turned off, or a file is too big for it, that file stays and `remove` tells you.
 - **Programs with their own uninstaller** are removed with that. You see its command with the full path
   first, and it runs after you say yes. If it can't be found, `remove` leaves it to you. With admin
-  rights, check that you trust that path before you say yes, because other programs may be able to
-  write there. Packages are removed with their package manager. Uninstallers and package managers may
-  delete files for good.
+  rights, `remove` only starts it if nobody but an administrator could have changed it. Otherwise it stays,
+  and you can run `remove` again without admin rights. Packages are removed with their package manager.
+  Uninstallers and package managers may delete files for good.
 - **Files that appeared or changed after the install** stay, unless you say yes to a second question.
 - **New files that only happen to be in the same place** stay too, unless you say yes to a question of their own. Those
   are the ones that nothing ties to the install: not their name, not their place, and nothing else that it changed.
